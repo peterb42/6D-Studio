@@ -10,11 +10,13 @@ PTP über USB („USB Still Image Capture Device Definition“, Interface-Klasse
 Ist ein Container ein Vielfaches der Paketgröße lang, folgt ein Paket der Länge 0 (ZLP).
 
 Canon meldet Ereignisse über GetEvent (0x9116) – der Interrupt-Endpunkt wird nicht gebraucht.
-Auf dem Mac hält der Systemdienst ptpcamerad (Digitale Bilder, Fotos) die Kamera; er wird dann beendet.
+Auf dem Mac hält der Systemdienst ptpcamerad (Digitale Bilder, Fotos) die Kamera; er wird dann beendet,
+notfalls zwangsweise (free_from_macos).
 """
 import ctypes
 import ctypes.util
 import os
+import signal
 import socket
 import struct
 import subprocess
@@ -33,6 +35,9 @@ OP_REQ, OP_RESP, EVENT, START_DATA, DATA, CANCEL, END_DATA = 6, 7, 8, 9, 10, 11,
 LIBUSB_PATHS = ("/opt/homebrew/lib/libusb-1.0.dylib", "/usr/local/lib/libusb-1.0.dylib",
                 "/opt/local/lib/libusb-1.0.dylib")
 ERROR_TIMEOUT, ERROR_BUSY, ERROR_ACCESS, ERROR_NO_DEVICE, ERROR_PIPE = -7, -6, -3, -4, -9
+MAC_SERVICES = "ptpcamerad|PTPCamera"  # macOS-Dienste, die jede angesteckte Kamera öffnen
+SERVICE_GRACE = 1.0                  # s, die ein solcher Dienst zum Beenden hat – erst freundlich, dann zwangsweise
+CLAIM_WAIT = 2.0                     # s, in denen das Interface nach dem Beenden des Dienstes frei werden muss
 
 
 class UsbError(Exception):
@@ -141,15 +146,55 @@ def _err(lib, rc):
     return "%s (%d)" % (lib.libusb_error_name(rc).decode(), rc)
 
 
+def _mac_services():
+    """Prozessnummern der eigenen macOS-Kameradienste."""
+    r = subprocess.run(["pgrep", "-U", str(os.getuid()), "-x", MAC_SERVICES], stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL)
+    return {int(p) for p in r.stdout.split()}
+
+
 def free_from_macos(log=None):
     """macOS: ptpcamerad beenden – der Dienst öffnet jede angesteckte Kamera und hält sie fest (wie
-    `6d-fernsteuerung` für gphoto2). Er startet bei Bedarf von selbst wieder."""
+    `6d-fernsteuerung` für gphoto2). Er startet bei Bedarf von selbst wieder, deshalb zählen nur die Prozesse von
+    jetzt. Unter macOS 27.2.1 übergeht er SIGTERM (geprüft am 16.12.2026), dann SIGKILL.
+    → True, wenn sie wirklich weg sind; False, wenn keiner lief; UsbError, wenn einer bleibt."""
     if sys.platform != "darwin":
         return False
-    r = subprocess.run(["killall", "ptpcamerad", "PTPCamera"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if r.returncode == 0 and log:
-        log("macOS-Dienst ptpcamerad beendet – er hielt die Kamera fest")
-    return r.returncode == 0
+    pids = _mac_services()
+    if not pids:
+        return False
+    for sig, how in ((signal.SIGTERM, "beendet"), (signal.SIGKILL, "zwangsweise beendet")):
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except OSError:                                  # schon weg, oder nicht erlaubt: zeigt die Prüfung
+                pass
+        end = time.monotonic() + SERVICE_GRACE
+        while True:
+            pids = pids & _mac_services()
+            if not pids:
+                if log:
+                    log("macOS-Dienst ptpcamerad %s – er hielt die Kamera fest" % how)
+                return True
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.05)
+    raise UsbError("Kamera ist belegt – der macOS-Dienst ptpcamerad lässt sich nicht beenden (Prozess %s)"
+                   % ", ".join(str(p) for p in sorted(pids)))
+
+
+def _claim(lib, handle, interface, log=None):
+    """Interface belegen; hält ein macOS-Dienst die Kamera, ihn beenden und sofort zugreifen – er startet neu und
+    nähme sie sich sonst wieder. → libusb-Fehlercode (0: belegt)"""
+    rc = lib.libusb_claim_interface(handle, interface)
+    if rc in (ERROR_ACCESS, ERROR_BUSY) and free_from_macos(log):
+        end = time.monotonic() + CLAIM_WAIT
+        while True:
+            rc = lib.libusb_claim_interface(handle, interface)
+            if rc not in (ERROR_ACCESS, ERROR_BUSY) or time.monotonic() >= end:
+                break
+            time.sleep(0.1)
+    return rc
 
 
 class UsbDevice:
@@ -268,10 +313,11 @@ def open_camera(vendor=CANON, log=None):
         if rc:
             raise UsbError("Kamera lässt sich nicht öffnen: %s" % _err(lib, rc))
         lib.libusb_set_auto_detach_kernel_driver(handle, 1)  # Linux; auf dem Mac ohne Wirkung
-        rc = lib.libusb_claim_interface(handle, interface)
-        if rc in (ERROR_ACCESS, ERROR_BUSY) and free_from_macos(log):
-            time.sleep(1.0)
-            rc = lib.libusb_claim_interface(handle, interface)
+        try:
+            rc = _claim(lib, handle, interface, log)
+        except UsbError:
+            lib.libusb_close(handle)
+            raise
         if rc:
             lib.libusb_close(handle)
             raise UsbError("Kamera ist belegt (%s) – läuft gphoto2, EOS Utility oder Fotos?" % _err(lib, rc))

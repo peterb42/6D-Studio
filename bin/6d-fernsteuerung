@@ -43,7 +43,11 @@ GP=("${GP_STUDIO[@]}")
 
 free_camera() {
   # Nur für gphoto2 direkt am Kabel: macOS-Dienst ptpcamerad blockiert sonst die Kamera.
-  killall ptpcamerad PTPCamera 2>/dev/null; sleep 0.5
+  # Übergeht er das normale Beenden, zwangsweise – nur die Prozesse von jetzt, er startet von selbst neu.
+  local pids=($(pgrep -U $UID -x 'ptpcamerad|PTPCamera'))
+  (( $#pids )) || return 0
+  kill $pids 2>/dev/null; sleep 0.5
+  kill -9 $pids 2>/dev/null && sleep 0.2
   return 0
 }
 

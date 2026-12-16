@@ -14,9 +14,9 @@ gebaut für Nachtaufnahmen des Sternenhimmels:
   KI-Entrauschen auf der Grafikkarte
 
 ```
- Browser ──HTTP :8066──┐                          ┌─ PTP/IP :15740 (WLAN) ──────────┐
-                       ├──  6d-studio (Python) ───┤                                 ├── Canon EOS 6D
- gphoto2 ─ptpip:127.0.0.1┘   hält EINE Verbindung    └─ PTP über USB (ptpusb.py) ──────┘
+   Browser ──HTTP :8066──┐                          ┌─ PTP/IP :15740 (WLAN) ──────────┐
+                         ├──  6d-studio (Python) ───┤                                 ├── Canon EOS 6D
+ gphoto2 ─ptpip:127.0.0.1┘   hält EINE Verbindung   └─ PTP über USB (ptpusb.py) ──────┘
                              offen – WLAN oder Kabel
 ```
 
@@ -398,6 +398,11 @@ Alle Ereignisse (Verbindung, Aufnahmen, Downloads, Live-Stack, Masters, Fehler) 
 | `sim [optionen]`, `sim-cmd <befehl>`, `sim-stop` | Simulierte 6D – siehe [Simulator](#ohne-kamera-der-simulator) |
 
 ## Änderungen
+
+**16.12.2026**
+- **USB-Kabel:** Hielt der macOS-Dienst `ptpcamerad` die Kamera fest und ließ sich nicht normal beenden, kam das
+  Studio nicht an sie heran und meldete trotzdem „beendet“. Jetzt prüft es, ob der Dienst wirklich weg ist, beendet
+  ihn nötigenfalls zwangsweise und belegt die Kamera sofort danach; `6d-fernsteuerung` (gphoto2 am Kabel) ebenso.
 
 **23.11.2026**
 - **Rechner talos eingerichtet** (Ubuntu 24.04, RTX 4090): PixInsight 1.9.6 (GPU-Ausgabe), Dienst als

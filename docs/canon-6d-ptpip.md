@@ -107,7 +107,9 @@ Geprüft am 22.11.2026 an der echten 6D (Firmware 1.1.9) mit `studio/ptpusb.py`:
 - macOS sieht sie als „Canon Digital Camera“, Hersteller 0x04A9. Interface 0 der Klasse 6 (Still Image),
   Bulk-Endpunkte **0x81** (in) und **0x02** (out), Paketgröße 512 (USB 2.0).
 - Auf dem Mac öffnet der Systemdienst `ptpcamerad` jede angesteckte Kamera; libusb kann das Interface dann nicht
-  belegen. Das Studio (wie `6d-fernsteuerung` für gphoto2) beendet den Dienst und belegt dann.
+  belegen. Das Studio (wie `6d-fernsteuerung` für gphoto2) beendet den Dienst und belegt dann. Unter macOS 27.2.1
+  übergeht er das normale Beenden (SIGTERM; geprüft am 16.12.2026) – dann hilft nur SIGKILL (`killall -9 ptpcamerad`), das macht
+  das Studio nach 1 s selbst. macOS startet ihn gleich neu; er stört nicht, solange das Studio die Kamera hält.
 - Dieselben Befehle wie über WLAN, dieselbe Session: OpenSession (Transaktion 0), GetDeviceInfo (503 Bytes),
   GetEvent, SetProp, RemoteRelease/Bulb, Livebild, Lupe, GetPartialObject – nur ohne die PTP/IP-Anmeldung
   (keine GUID, keine Kopplung, sofort bereit).

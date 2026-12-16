@@ -6,6 +6,7 @@ Ausführen:  .venv/bin/python -m unittest tests.test_usb -v
 """
 import importlib.util
 import os
+import signal
 import socket
 import struct
 import sys
@@ -121,6 +122,61 @@ class TestContainer(unittest.TestCase):
         with self.assertRaises(ptpusb.UsbError):
             dev.read(512, 1)
         self.assertEqual(lib.calls[-1], ("halt", 0x81))
+
+
+class TestMacDienst(unittest.TestCase):
+    """ptpcamerad hält die Kamera: nur dann „beendet“ melden, wenn er wirklich weg ist."""
+
+    def setUp(self):
+        self.running, self.ignores, self.signals, self.logs = {100}, set(), [], []
+        saved = (ptpusb._mac_services, ptpusb.os.kill, ptpusb.sys.platform, ptpusb.SERVICE_GRACE, ptpusb.CLAIM_WAIT)
+
+        def restore():
+            (ptpusb._mac_services, ptpusb.os.kill, ptpusb.sys.platform, ptpusb.SERVICE_GRACE,
+             ptpusb.CLAIM_WAIT) = saved
+        self.addCleanup(restore)
+
+        def kill(pid, sig):
+            self.signals.append((pid, sig))
+            if sig not in self.ignores and pid in self.running:
+                self.running = {pid + 1}                                     # macOS startet ihn gleich neu
+        ptpusb._mac_services = lambda: set(self.running)
+        ptpusb.os.kill, ptpusb.sys.platform = kill, "darwin"
+        ptpusb.SERVICE_GRACE = ptpusb.CLAIM_WAIT = 0.2
+
+    def test_normal_beendet(self):
+        self.assertTrue(ptpusb.free_from_macos(self.logs.append))
+        self.assertEqual(self.signals, [(100, signal.SIGTERM)])
+        self.assertEqual(len(self.logs), 1)
+        self.assertNotIn("zwangsweise", self.logs[0])
+
+    def test_uebergeht_sigterm(self):
+        self.ignores = {signal.SIGTERM}
+        self.assertTrue(ptpusb.free_from_macos(self.logs.append))
+        self.assertEqual(self.signals, [(100, signal.SIGTERM), (100, signal.SIGKILL)])
+        self.assertIn("zwangsweise beendet", self.logs[0])
+
+    def test_bleibt_oder_laeuft_nicht(self):
+        self.ignores = {signal.SIGTERM, signal.SIGKILL}
+        with self.assertRaisesRegex(ptpusb.UsbError, "lässt sich nicht beenden.*100"):
+            ptpusb.free_from_macos(self.logs.append)
+        self.running, self.signals = set(), []
+        self.assertFalse(ptpusb.free_from_macos(self.logs.append))
+        self.assertEqual((self.signals, self.logs), ([], []))                # nichts getan, nichts behauptet
+
+    def test_belegen_sobald_frei(self):
+        codes = [ptpusb.ERROR_ACCESS, ptpusb.ERROR_ACCESS, 0]                # das Interface braucht einen Moment
+
+        class Lib:
+            def libusb_claim_interface(self, handle, interface):
+                return codes.pop(0)
+        self.assertEqual(ptpusb._claim(Lib(), None, 0, self.logs.append), 0)
+        self.assertEqual(codes, [])
+        codes = [ptpusb.ERROR_NO_DEVICE]                                     # anderer Fehler: Dienst in Ruhe lassen
+        self.signals = []
+        self.assertEqual(ptpusb._claim(Lib(), None, 0, self.logs.append), ptpusb.ERROR_NO_DEVICE)
+        self.assertEqual(self.signals, [])
+
 
     def test_reste_und_alte_antworten(self):
         dev = fake_usb.FakeUsbDevice(lambda *a: (0x2001, None, ()), zlp=False)
