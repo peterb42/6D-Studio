@@ -96,6 +96,12 @@ Gegen die echte Kamera prüfen und hier eintragen, sobald getestet.
 ## Download
 
 - `GetObjectInfo` (0x1008) → Dateiname ab Offset 52, Größe bei Offset 8; dann `GetObject` (0x1009).
+  Nach dem Namen folgt die Aufnahmezeit nach der Kamera-Uhr (`20261216T223100.0`, Ende der Aufnahme).
+- **Karte auflisten** (geprüft am 17.12.2026 am Kabel): `GetObjectHandles` (0x1007) mit `(0xFFFFFFFF, 0, 0)` liefert
+  sofort alle Handles samt Ordnern, aufsteigend nach Ordner und Nummer (464 Stück); dritter Parameter `0xFFFFFFFF`:
+  nur die oberste Ebene (`DCIM`, `MISC`), sonst der Inhalt des Ordners. Ordner haben das Format 0x3001, CR2 0xB103,
+  JPEG 0x3801. `GetObjectInfo` dauert ~15 ms je Datei.
+- Nach `IMG_9999` kommt `IMG_0001` in einem neuen Ordner (`101CANON`) – Namen sind also nicht eindeutig.
 - Über den iPhone-Hotspot ~**1 MB/s** → RAW (21 MB) ≈ 20 s. Währenddessen warten alle anderen Befehle.
   Idee: `GetPartialObject` (0x101B) in Stücken, damit Bedienung und Livebild weiterlaufen.
 

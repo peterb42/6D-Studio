@@ -140,6 +140,7 @@ table.mini td.why{color:var(--muted)}
 .fstep .hint{margin:0}
 .fstep .row{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto}
 .fstep ul{margin:0;padding-left:16px;color:var(--muted)}
+.fask{border:1px solid var(--warn);border-radius:7px;padding:7px 9px;display:flex;flex-direction:column;gap:6px}
 .fres{display:flex;flex-direction:column;gap:6px}
 .fitem{display:grid;grid-template-columns:64px 1fr;gap:4px 8px;align-items:center}
 .fitem img{width:64px;height:43px;object-fit:cover;border-radius:4px;background:#000;cursor:zoom-in}
@@ -698,7 +699,8 @@ function renderSeries() {
     : S.bulb_mode ? `Moduswahlrad auf ${type === 'flat' ? 'Av' : 'M'} stellen`
     : type === 'bias' ? 'kürzeste Zeit (stellt das Studio ein)'
     : `Zeit der Kamera: ${S.shutter.label}`;
-  $('#sHint').textContent = S_HINTS[type];
+  $('#sHint').textContent = S_HINTS[type] + (['none', 'jpeg'].includes($('#sDownload').value)
+    ? ' Die RAWs bleiben auf der Karte – vor dem Stapeln unter „Bilder“ mit „Von der Kamera laden“ holen.' : '');
   $('#sProgress').hidden = !s;
   if (!s) return;
   const per = (s.exposure || 0) + s.pause + 2.5;
@@ -1159,7 +1161,7 @@ $('#wzStart').onclick = async () => {
 // Quellen je Ablage (Kamera, Simulator): Ergebnisse, Sitzungen, Einzelaufnahmen, Bibliothek. Bei einer Sitzung
 // steht oben der Ablauf Prüfen → Stapeln → Fertig entwickeln; Aufträge laufen im Studio (S.gallery_job).
 let GAL = {info: null, root: 'studio', source: null, group: null, items: [], sel: new Set(), focus: null, last: null,
-           panel: null, summary: null, jobSeen: null};
+           panel: null, summary: null, jobSeen: null, ask: null};
 const enc = encodeURIComponent;
 const fmtSize = b => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${(b / 1e6).toFixed(b >= 1e8 ? 0 : 1)} MB`;
 const fmtDur = s => s >= 60 ? `${Math.floor(s / 60)} min ${String(Math.round(s % 60)).padStart(2, '0')} s` : `${Math.round(s)} s`;
@@ -1417,6 +1419,22 @@ function renderGalBar() {
 }
 
 // ---------- Ablauf einer Sitzung: Prüfen → Stapeln → Fertig entwickeln
+const galCount = (n, t) => `${n} ${GAL.info.frame_types[t]}${n === 1 || t === 'bias' ? '' : 's'}`;
+const galCounts = counts => Object.entries(counts || {}).map(([t, n]) => galCount(n, t)).join(', ');
+function galMissing(tool) {                             // was beim Stapeln fehlt – Sätze für die Rückfrage
+  const c = GAL.summary.calib, card = GAL.summary.on_card || {}, out = [];
+  // Reste auf der Karte stören nur, wenn auf dem Mac weniger liegt (Lights: immer)
+  const open = Object.fromEntries(Object.entries(card).filter(([t, n]) => t === 'light' || n > c[t].n));
+  if (galCounts(open)) out.push(`Noch auf der Karte der Kamera: <b>${galCounts(open)}</b>.`);
+  for (const [t, why] of [['dark', 'Hotpixel und senkrechte Streifen bleiben im Bild'], ['flat', 'Staubflecken und dunkle Ecken bleiben im Bild']]) {
+    if (c[t].n || card[t] || (c[t].master && tool === 'siril')) continue;
+    const name = GAL.info.frame_types[t] + 's';
+    out.push(c[t].master ? `<b>${name}</b> gibt es nur als Master in der Bibliothek, den nimmt WBPP nicht – ${why}.`
+      : `<b>Keine passenden ${name}</b> – ${why}.`);
+  }
+  return out;
+}
+const galFetchBtn = busy => `<button class="btn primary" data-a="fetch"${busy ? ' disabled' : ''} title="Über die verbundene Kamera (Kabel oder WLAN) laden und in die Ordner der Sitzung einsortieren. Auf der Karte ändert sich nichts.">Von der Kamera laden</button>`;
 const galJobRunning = () => !!(S && S.gallery_job && S.gallery_job.active);
 function renderGalFlow() {
   const box = $('#galFlow'), sm = GAL.summary;
@@ -1449,6 +1467,9 @@ function renderGalFlow() {
     + `<div class="row"><button class="btn${r.finished_jpg ? '' : ' primary'}" data-a="finish" data-rel="${esc(r.id)}"${galCanFinish(tool) && !busy ? '' : ' disabled'}>${r.finished_jpg ? 'Neu entwickeln' : 'Fertig entwickeln'}</button>`
     + (r.finished_jpg ? `<button class="btn" data-a="view" data-rel="${esc(r.finished_jpg)}">Ansehen</button>` : '')
     + `<button class="btn" data-a="open" data-rel="${esc(r.id)}" title="Gestapeltes Bild in ${esc(name || 'einem Programm')} öffnen – zum Weiterbearbeiten von Hand">Öffnen …</button></div></div>`).join('');
+  const onCard = galCounts(sm.on_card), lost = galCounts(sm.not_found), own = GAL.root === 'studio';   // nachladen geht nur in die Ablage dieses Studios
+  if (GAL.ask !== sm.session || busy) GAL.ask = null;
+  const ask = GAL.ask ? galMissing(tool) : [];
   const tools = galTools(), local = tools.filter(t => t !== 'rechner');
   box.innerHTML =
     `<div class="ftools"><span class="lbl">Nachbearbeiten mit</span>`
@@ -1460,6 +1481,9 @@ function renderGalFlow() {
     + `<div class="fstep${ck && !ck.stale && !odd ? ' done' : ''}"><div class="fhead"><span class="fnum">1</span><b>Prüfen</b></div>`
     + `<div>${sm.lights} Lights · ${cal('Darks', c.dark)} · ${cal('Bias', c.bias)} · ${cal('Flats', c.flat)}${c.darkflat.n ? ' · ' + cal('Dark-Flats', c.darkflat) : ''}`
     + (skipped.length ? `<div class="hint">nicht passend, bleiben draußen: ${skipped.join(', ')}</div>` : '') + '</div>'
+    + (onCard ? `<div class="fask"><div><span class="warn">⚠︎ Noch auf der Karte der Kamera:</span> <b>${onCard}</b> (RAW). Beim Stapeln fehlen sie.</div>`
+        + (own ? `<div class="row">${galFetchBtn(busy)}</div>` : '<div class="hint">Laden geht in dem Studio, das die Sitzung aufgenommen hat.</div>') + '</div>' : '')
+    + (lost ? `<div class="hint">Nicht auf der Karte gefunden: ${lost} (gelöscht oder andere Karte).${own && !onCard ? ` <button class="x" data-a="fetch"${busy ? ' disabled' : ''}>Nochmal suchen</button>` : ''}</div>` : '')
     + (sm.hints.length ? `<ul>${sm.hints.map(h => `<li>${esc(h)}</li>`).join('')}</ul>` : '') + check
     + `<div class="row"><button class="btn${ck ? '' : ' primary'}" data-a="check"${busy ? ' disabled' : ''}>${ck ? 'Neu prüfen' : 'Lights prüfen'}</button>`
     + (odd ? `<button class="btn primary" data-a="cull">${odd} aussortieren</button><button class="btn" data-a="showodd">zeigen</button>` : '') + '</div></div>'
@@ -1473,7 +1497,9 @@ function renderGalFlow() {
         : `<span class="warn">Rechner nicht erreichbar: ${esc(r.error || '')}</span>`)
       : tool === 'siril' ? `Siril kalibriert mit ${calText}, debayert, richtet aus und stapelt ${sm.lights_raw} RAW-Lights (≈ ${est} min). Die Zwischenbilder werden danach gelöscht.`
       : 'Ohne PixInsight oder Siril: die Ordner für WBPP oder das Siril-Skript anlegen und dort von Hand starten.'}</div>`
-    + `<div class="row">${tool ? `<button class="btn primary" data-a="stack"${canStack && sm.lights_raw && !busy ? '' : ' disabled'}>${ACT(tool)} stapeln</button>` : ''}`
+    + (ask.length ? `<div class="fask"><div class="warn">⚠︎ So stapeln?</div>${ask.map(x => `<div>${x}</div>`).join('')}<div class="row">`
+        + (onCard && own ? galFetchBtn(busy) : '') + '<button class="btn" data-a="stackyes">Trotzdem stapeln</button><button class="btn" data-a="stackno">Abbrechen</button></div></div>' : '')
+    + `<div class="row">${tool ? `<button class="btn primary" data-a="stack"${canStack && sm.lights_raw && !busy && !ask.length ? '' : ' disabled'}>${ACT(tool)} stapeln</button>` : ''}`
     + `<button class="btn" data-a="pi" title="Nur die Ordner für WBPP anlegen: Light/Dark/Flat/Bias als Verknüpfungen, Listen, bilder.csv – zum Starten in PixInsight von Hand">Ordner für WBPP</button>`
     + `<button class="btn" data-a="script" title="Arbeitsordner mit Skript, zum Ausführen in Siril selbst">Siril-Skript</button></div></div>`
     + `<div class="fstep${sm.results.some(r => r.finished_jpg) ? ' done' : ''}"><div class="fhead"><span class="fnum">3</span><b>Fertig entwickeln</b></div>`
@@ -1499,7 +1525,10 @@ $('#galFlow').addEventListener('click', async e => {
     GAL.sel = new Set(sm.check.suggest.filter(r => GAL.items.some(i => i.id === r))); renderGalItems();
     toast('Die auffälligen Lights sind ausgewählt');
   }
-  else if (a === 'stack') { if (await apiJson('/api/gallery/stack', {session: sm.session, tool: galTool()})) GAL.jobSeen = null; }
+  else if (a === 'fetch') { GAL.ask = null; renderGalFlow(); if (await apiJson('/api/gallery/fetch', {session: sm.session})) GAL.jobSeen = null; }
+  else if (a === 'stack' && galMissing(galTool()).length) { GAL.ask = sm.session; renderGalFlow(); }    // erst fragen
+  else if (a === 'stackno') { GAL.ask = null; renderGalFlow(); }
+  else if (a === 'stack' || a === 'stackyes') { GAL.ask = null; renderGalFlow(); if (await apiJson('/api/gallery/stack', {session: sm.session, tool: galTool()})) GAL.jobSeen = null; }
   else if (a === 'pi') {
     const j = await apiJson('/api/gallery/export', {session: sm.session});
     if (j) {
@@ -1537,6 +1566,7 @@ function renderGalJob() {                               // laufender oder zuletz
     if (!j.error && j.kind === 'finish' && j.result) galView(j.result, 'Fertig entwickelt');
     if (!j.error) toast(`✔︎ ${j.label} fertig`);
   }
+  const changed = GAL.jobSeen !== key;                   // eben gestartet: Knöpfe sperren
   GAL.jobSeen = key;
   const n = j.steps.length, pct = n ? Math.min(100, ((Math.max(j.index, 1) - 1) + j.percent / 100) / n * 100) : j.percent;
   box.hidden = false;
@@ -1547,6 +1577,7 @@ function renderGalJob() {                               // laufender oder zuletz
       + `<div class="hint">${esc(j.detail || '')}</div><div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>`;
   else if (j.error) box.innerHTML = `<b>${esc(j.label)}</b>${where}: <span class="bad">${esc(j.error)}</span>`;
   else box.innerHTML = `<b>✔︎ ${esc(j.label)}</b>${where}`
+    + (j.loaded ? ` – ${j.loaded} Bild${j.loaded === 1 ? '' : 'er'} einsortiert` : '')
     + (j.check ? ` – ${j.check.main} im Hauptfeld, ${j.check.suggest} auffällig` : '')
     + (j.result ? ` – ${esc(j.result.split('/').pop())}` : '') + (j.freed ? ` · ${fmtSize(j.freed)} Zwischenbilder gelöscht` : '')
     + (j.started && j.finished ? ` · ${fmtDur(j.finished - j.started)}` : '')
@@ -1555,7 +1586,7 @@ function renderGalJob() {                               // laufender oder zuletz
     + (j.warnings && j.warnings.length ? `<div class="hint"><span class="warn">⚠︎ ${esc(j.warnings.join(' · '))}</span></div>` : '');
   renderGalBar();
   const sm = GAL.summary;
-  if (sm && !j.active) renderGalFlow();
+  if (sm && (changed || !j.active)) renderGalFlow();
 }
 $('#galJob').addEventListener('click', e => {
   const b = e.target.closest('button[data-a]');

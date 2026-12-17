@@ -99,7 +99,7 @@ PROBE_REQ, PROBE_RESP = 13, 14
 PROBE_RESP_PKT = struct.pack("<II", 8, PROBE_RESP)
 
 GET_DEVICE_INFO, OPEN_SESSION, CLOSE_SESSION = 0x1001, 0x1002, 0x1003
-GET_OBJECT_INFO, GET_OBJECT, GET_PARTIAL_OBJECT = 0x1008, 0x1009, 0x101B
+GET_OBJECT_HANDLES, GET_OBJECT_INFO, GET_OBJECT, GET_PARTIAL_OBJECT = 0x1007, 0x1008, 0x1009, 0x101B
 DOWNLOAD_CHUNK = 256 * 1024          # Download in Stücken: Bulb-Befehle kommen dazwischen dran (Kabel: ~10 MB/s,
                                      # mit 2-MB-Stücken nicht schneller – das Tempo bestimmt die 6D)
 SERIES_FILE_GRACE = 0.8              # nach dem ersten Bild kurz warten (RAW+JPEG = zwei Dateien)
@@ -1424,7 +1424,7 @@ class Studio:
             raise CameraError("Es läuft schon: %s" % self.gallery_job["label"])
         job = {"kind": kind, "label": label, "root": root or "studio", "session": session, "active": True,
                "tool": tool, "steps": [], "step": "startet", "index": 0, "percent": 0.0, "detail": "",
-               "error": None, "warnings": [], "result": None, "results": [], "freed": 0, "check": None,
+               "error": None, "warnings": [], "result": None, "results": [], "freed": 0, "check": None, "loaded": 0,
                "started": time.time(), "finished": None}
         self.gallery_job = job
 
@@ -1491,6 +1491,68 @@ class Studio:
             job["check"]["suggest"] = len(res["suggest"])
             self.log("Lights geprüft: %d im Hauptfeld, %d auffällig" % (res["main"], len(res["suggest"])))
         self._start_job("check", "Lights prüfen", body.get("root"), session, work)
+
+    def act_gallery_fetch(self, body):
+        """RAWs, die laut serie.csv nur auf der Speicherkarte liegen, über die verbundene Kamera nachladen und
+        unter ihrem Seriennamen einsortieren. Auf der Karte ändert sich nichts."""
+        out, session = self._root(body.get("root")), body.get("session")
+        if os.path.realpath(out) != os.path.realpath(OUT):      # z. B. Kamera-Sitzung, aber das Simulator-Studio läuft
+            raise CameraError("Diese Sitzung gehört zu einer anderen Ablage – in dem Studio laden, das sie aufnahm")
+        try:
+            rows = gallery.on_card(out, session)
+        except ValueError as e:
+            raise CameraError(str(e)) from None
+        if not rows:
+            raise CameraError("Auf der Karte liegt nichts mehr, was beim Stapeln fehlt")
+        if not self.connected:
+            raise CameraError("Kamera nicht verbunden – einschalten und verbinden, dann laden")
+        if self.series_active() or self.bulb:
+            raise CameraError("Es läuft gerade eine Aufnahme – danach laden")
+
+        def work(job):
+            job["steps"], job["step"], job["index"] = ["Karte lesen", "Bilder laden"], "Karte lesen", 1
+            found = self.find_on_card(rows, gallery.clock_offset(out, session), lambda i, n: job.update(
+                percent=100.0 * i / n, detail="%d von %d Dateien auf der Karte angesehen" % (i, n)))
+            todo = [r for r in rows if r["datei"] in found]
+            if len(todo) < len(rows):                    # merken: keine Dauerwarnung für gelöschte Bilder
+                astro.mark_loaded(gallery.session_path(out, session),
+                                  {r["datei"] for r in rows if r["datei"] not in found}, astro.NOT_FOUND)
+            if not todo:
+                raise RuntimeError("Keins der %d Bilder ist auf der Karte – andere Karte eingelegt oder gelöscht?"
+                                   % len(rows))
+            total, got, t0 = sum(found[r["datei"]][1] for r in todo), 0, time.time()
+            job.update(step="Bilder laden", index=2, percent=0.0)
+            self.log("⬇︎ Lade %d RAWs für %s von der Karte (%.0f MB)" % (len(todo), session, total / 1e6))
+            for n, row in enumerate(todo):
+                self._wait_for_shots(job)
+                handle, size = found[row["datei"]]
+                text = "%d von %d: %s (%s)" % (n + 1, len(todo), row["datei"], row["kameradatei"])
+                try:
+                    data = self.fetch_object(handle, size, row["kameradatei"], lambda k, got=got, text=text: job.update(
+                        percent=100.0 * (got + k) / max(total, 1), detail=text))
+                    if len(data) != size:
+                        raise CameraError("%s kam unvollständig an" % row["kameradatei"])
+                except CameraError as e:
+                    raise RuntimeError("%s – %d von %d Bildern geladen; nochmal laden holt den Rest"
+                                       % (e, n, len(todo))) from None
+                gallery.file_from_card(out, session, row, data)
+                got += size
+                job["loaded"] = n + 1
+            if len(todo) < len(rows):
+                job["warnings"].append("%d von %d Bildern sind nicht auf der Karte (gelöscht, andere Karte?)"
+                                       % (len(rows) - len(todo), len(rows)))
+            dt = max(time.time() - t0, 0.1)
+            self.log("✔︎ %d RAWs von der Karte geladen (%.1f MB/s)%s" % (
+                len(todo), total / 1e6 / dt, " – Warnung: " + job["warnings"][0] if job["warnings"] else ""))
+        self._start_job("fetch", "Von der Kamera laden", body.get("root"), session, work)
+
+    def _wait_for_shots(self, job):
+        """Neue Aufnahmen gehen vor: warten, solange eine Serie oder Belichtung läuft oder deren Bilder laden."""
+        while self.series_active() or self.bulb or self.downloading or not self.downloads.empty():
+            if not self.connected:
+                return                                   # der nächste Befehl meldet es
+            job["detail"] = "wartet, bis die laufende Aufnahme fertig ist"
+            time.sleep(0.3)
 
     def act_gallery_stack(self, body):
         """Mit Siril oder PixInsight (WBPP) vorverarbeiten und stapeln; danach die Zwischenbilder löschen."""
@@ -1870,11 +1932,7 @@ class Studio:
                     self.downloading = None
 
     def download(self, handle, transfer, frame=None):
-        info = self.submit(GET_OBJECT_INFO, (handle,), name="Bildinfo", timeout=30)
-        if info.rc != RC_OK or len(info.result) < 53:
-            raise CameraError("Bildinfo nicht lesbar: %s" % rc_text(info.rc))
-        size = struct.unpack_from("<I", info.result, 8)[0]
-        name, _ = ptp_string(info.result, 52)
+        name, size, _ = self.object_info(handle)
         name = os.path.basename(name) or "IMG_%08x" % handle
         stem, ext = os.path.splitext(name)
 
@@ -1887,7 +1945,7 @@ class Studio:
                    "ordner": astro.FRAME_TYPES[frame["type"]]["folder"], "start": frame["start"],
                    "belichtung_geplant_s": frame["planned"] or "", "belichtung_ist_s": frame["exposure"] or "",
                    "iso": frame["iso"], "blende": frame["aperture"], "zeit": frame["shutter"],
-                   "modus": frame["mode"], "geladen": "ja" if load else "nein (auf der Karte)"}
+                   "modus": frame["mode"], "geladen": "ja" if load else astro.ON_CARD}
             if not load:
                 astro.log_file(frame["session"], row)
                 return
@@ -1965,9 +2023,45 @@ class Studio:
                                                        else "zu hell: −1 EV oder Lichtquelle dunkler"))
                      % round(100 * level))
 
-    def fetch_object(self, handle, size, name):
+    def object_info(self, handle):
+        """→ (Dateiname, Größe, Aufnahmezeit nach der Kamera-Uhr „JJJJMMTTThhmmss.0“ oder "")."""
+        info = self.submit(GET_OBJECT_INFO, (handle,), name="Bildinfo", timeout=30)
+        if info.rc != RC_OK or len(info.result) < 53:
+            raise CameraError("Bildinfo nicht lesbar: %s" % rc_text(info.rc))
+        name, end = ptp_string(info.result, 52)
+        taken = ptp_string(info.result, end)[0] if end < len(info.result) else ""
+        return name, struct.unpack_from("<I", info.result, 8)[0], taken
+
+    def find_on_card(self, rows, offset, progress=lambda i, n: None):
+        """Bilder aus serie.csv auf der Speicherkarte suchen: gleicher Name und passende Aufnahmezeit.
+        → {Dateiname der Serie: (Handle, Größe)}. Neueste zuerst: meist genügt ein Blick auf das Ende der Karte."""
+        op = self.submit(GET_OBJECT_HANDLES, (0xFFFFFFFF, 0, 0), name="Karte lesen", timeout=60)
+        if op.rc != RC_OK or len(op.result) < 4:
+            raise CameraError("Karte nicht lesbar: %s" % rc_text(op.rc))
+        handles = struct.unpack_from("<%dI" % min(struct.unpack_from("<I", op.result)[0], len(op.result) // 4 - 1),
+                                     op.result, 4)
+        wanted, best = {}, {}                            # best: Serienname → (Abweichung, Handle, Größe)
+        for row in rows:
+            wanted.setdefault(row["kameradatei"].upper(), []).append(row)
+        for i, handle in enumerate(reversed(handles)):
+            progress(i, len(handles))
+            try:
+                name, size, taken = self.object_info(handle)
+            except CameraError:
+                if not self.connected:
+                    raise
+                continue                                 # z. B. inzwischen an der Kamera gelöscht
+            for row in wanted.get(name.upper(), ()):
+                d = gallery.card_deviation(row, taken, offset)
+                if d is not None and (row["datei"] not in best or d < best[row["datei"]][0]):
+                    best[row["datei"]] = (d, handle, size)
+            if offset is not None and len(best) == len(rows) and max(b[0] for b in best.values()) < 600:
+                break                                    # alle gefunden, Zeiten passen auf Minuten genau
+        return {name: b[1:] for name, b in best.items()}
+
+    def fetch_object(self, handle, size, name, progress=None):
         """Bild laden – in Stücken (GetPartialObject), damit Bulb-Befehle dazwischen drankommen.
-        Kann die Kamera das nicht, am Stück (GetObject)."""
+        Kann die Kamera das nicht, am Stück (GetObject). progress(Bytes) ersetzt die Anzeige „Download“."""
         if GET_PARTIAL_OBJECT in self.supported and size:
             buf = bytearray()
             while len(buf) < size:
@@ -1978,6 +2072,9 @@ class Studio:
                         break                        # Stückweise geht nicht → am Stück versuchen
                     raise CameraError("Download abgebrochen: %s" % rc_text(op.rc))
                 buf += op.result
+                if progress:
+                    progress(len(buf))
+                    continue
                 with self.lock:
                     if self.downloading:
                         self.downloading["got"] = len(buf)
@@ -2051,6 +2148,7 @@ class Handler(BaseHTTPRequestHandler):
                "/api/gallery/open": "act_gallery_open", "/api/gallery/adopt": "act_gallery_adopt",
                "/api/gallery/cull": "act_gallery_cull", "/api/gallery/export": "act_gallery_export",
                "/api/gallery/script": "act_gallery_script", "/api/gallery/check": "act_gallery_check",
+               "/api/gallery/fetch": "act_gallery_fetch",
                "/api/gallery/stack": "act_gallery_stack", "/api/gallery/finish": "act_gallery_finish",
                "/api/rechner/config": "act_rechner_config", "/api/rechner/check": "act_rechner_check",
                "/api/connection": "act_connection",

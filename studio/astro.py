@@ -88,6 +88,8 @@ def next_index(folder, ftype):
 
 
 _csv_lock = threading.Lock()
+# Spalte „geladen“: „ja“ oder warum nicht
+ON_CARD, NOT_FOUND = "nein (auf der Karte)", "nein (nicht auf der Karte gefunden)"
 
 
 def log_file(session, row):
@@ -100,3 +102,31 @@ def log_file(session, row):
             if new:
                 w.writeheader()
             w.writerow(row)
+
+
+def read_log(session):
+    """Alle Zeilen aus <Sitzung>/serie.csv (leer, wenn es keine gibt)."""
+    try:
+        with _csv_lock, open(os.path.join(session, "serie.csv"), newline="", encoding="utf-8") as f:
+            return list(csv.DictReader(f))
+    except OSError:
+        return []
+
+
+def mark_loaded(session, names, value="ja"):
+    """Spalte „geladen“ dieser Dateien in serie.csv ändern. Erst eine neue Datei schreiben, dann tauschen – ein
+    Abbruch mittendrin kostet nie das Protokoll."""
+    path = os.path.join(session, "serie.csv")
+    with _csv_lock:
+        with open(path, newline="", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            rows, fields = list(reader), reader.fieldnames
+        for row in rows:
+            if row["datei"] in names:
+                row["geladen"] = value
+        tmp = path + ".teil"
+        with open(tmp, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(rows)
+        os.replace(tmp, path)

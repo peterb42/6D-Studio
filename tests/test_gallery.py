@@ -198,6 +198,71 @@ class TestUebernehmenUndAussortieren(unittest.TestCase):
             gallery.cull(self.a.out, [gallery.rel_of(self.a.out, self.a.single(9901))])   # keine Sitzung
 
 
+class TestNurAufDerKarte(unittest.TestCase):
+    """Serienbilder, die laut serie.csv nur auf der Speicherkarte liegen."""
+    def setUp(self):
+        self.a = Ablage()
+        self.addCleanup(self.a.cleanup)
+        self.light = self.a.frame("light", 1, when=datetime.datetime(2026, 11, 18, 22, 30, 1))   # Kamera: 1 h nach
+        self.row("light", os.path.basename(self.light), "IMG_9999.CR2", "2026-11-18 23:30:00", "ja", 3.2)
+        for i in (1, 2):
+            for ext in (".CR2", ".JPG"):
+                self.row("dark", "DARK_x_%04d%s" % (i, ext), "IMG_%04d%s" % (i, ext),
+                         "2026-11-18 23:31:%02d" % (i * 10))
+
+    def row(self, ftype, name, camera, start, loaded=astro.ON_CARD, exposure=3.0):
+        t = astro.FRAME_TYPES[ftype]
+        astro.log_file(self.a.base, {"typ": t["label"], "nr": 1, "datei": name, "kameradatei": camera,
+                                     "ordner": t["folder"], "start": start, "belichtung_geplant_s": exposure,
+                                     "belichtung_ist_s": exposure, "geladen": loaded})
+
+    def test_zaehlt_nur_fehlende_raws(self):
+        self.assertEqual([r["datei"] for r in gallery.on_card(self.a.out, SESSION)],
+                         ["DARK_x_0001.CR2", "DARK_x_0002.CR2"])                 # ohne die JPEGs
+        sm = gallery.session_summary(self.a.out, SESSION, None)
+        self.assertEqual(sm["on_card"], {"dark": 2})
+        self.assertEqual([h for h in sm["hints"] if "Darks" in h], [])           # „keine Darks“ wäre falsch
+        self.assertTrue(any("Keine Flats" in h for h in sm["hints"]))
+        self.a.raw(os.path.join(self.a.base, "darks", "DARK_x_0001.CR2"))        # von Hand kopiert
+        self.a.raw(os.path.join(self.a.base, "verworfen", "darks", "DARK_x_0002.CR2"))
+        self.assertEqual(gallery.on_card(self.a.out, SESSION), [])
+        self.row("flat", "FLAT_x_0001.CR2", "IMG_0004.CR2", "2026-11-18 23:33:00", astro.NOT_FOUND)
+        sm = gallery.session_summary(self.a.out, SESSION, None)                  # gelöscht: keine Warnung mehr
+        self.assertEqual((sm["on_card"], sm["not_found"]), ({}, {"flat": 1}))
+        self.assertTrue(any("Keine Flats" in h for h in sm["hints"]))
+        os.remove(os.path.join(self.a.base, "serie.csv"))
+        self.row("dark", "../../boese.CR2", "IMG_0003.CR2", "2026-11-18 23:32:00")
+        self.assertEqual(gallery.on_card(self.a.out, SESSION), [])               # nur Dateien der Sitzung
+
+    def test_gleicher_name_anderes_bild(self):
+        row = gallery.on_card(self.a.out, SESSION)[0]                            # IMG_0001, Mac 23:31:10, 3 s
+        offset = gallery.clock_offset(self.a.out, SESSION)
+        self.assertEqual(offset, -3599.0)
+        self.assertLess(gallery.card_deviation(row, "20261118T223114.0", offset), 5)
+        self.assertIsNone(gallery.card_deviation(row, "20251118T223114.0", offset))        # vor einem Jahr
+        self.assertIsNone(gallery.card_deviation(row, "20261118T183114.0", offset))        # 4 h früher
+        self.assertIsNotNone(gallery.card_deviation(row, "20261118T183114.0", None))       # Uhr unbekannt: möglich
+        self.assertIsNone(gallery.card_deviation(row, "", offset))
+        os.remove(self.light)
+        self.assertIsNone(gallery.clock_offset(self.a.out, SESSION))
+
+    def test_einsortieren_schreibt_das_protokoll_fort(self):
+        with open(os.path.join(self.a.base, "serie.csv"), newline="", encoding="utf-8") as f:
+            before = f.read()
+        row = gallery.on_card(self.a.out, SESSION)[0]
+        p = gallery.file_from_card(self.a.out, SESSION, row, b"roh")
+        self.assertEqual(p, os.path.join(self.a.base, "darks", "DARK_x_0001.CR2"))
+        with open(os.path.join(self.a.base, "serie.csv"), newline="", encoding="utf-8") as f:
+            after = f.read()
+        changed = [(a, b) for a, b in zip(before.split("\r\n"), after.split("\r\n")) if a != b]
+        self.assertEqual(len(changed), 1)                                        # nur diese eine Zeile
+        self.assertEqual(changed[0][1], changed[0][0].replace(astro.ON_CARD, "ja"))
+        gallery.file_from_card(self.a.out, SESSION, row, b"anders")              # überschreibt nie
+        with open(p, "rb") as f:
+            self.assertEqual(f.read(), b"roh")
+        self.assertEqual(os.listdir(os.path.dirname(p)), ["DARK_x_0001.CR2"])    # keine Reste
+
+
 class TestWeitergeben(unittest.TestCase):
     def setUp(self):
         a = self.a = Ablage()

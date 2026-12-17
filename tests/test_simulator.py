@@ -588,6 +588,111 @@ class TestStudioMitSimulator(unittest.TestCase):
             st.act_rechner_config({"url": ""})                          # Rechner wieder aus
         self.assertFalse(st.gallery_info()["rechner"]["configured"])
 
+    @unittest.skipUnless(studio.imaging.missing() is None, "braucht numpy und rawpy (venv)")
+    def test_9g_kalibrierbilder_von_der_karte_nachladen(self):
+        """Darks blieben auf der Karte: Warnung, dann nachladen – trotz falscher Kamera-Uhr, Zählersprung nach
+        IMG_9999 und eines alten Bilds gleichen Namens."""
+        st, cam = self.st, self.cam
+        cam.args.raw, cam.clock_offset, number = True, -3574, cam.next_img
+        cam.next_img = 9998
+        old = 0x8001                                                   # voriges Jahr: auch ein IMG_0001.CR2
+        cam.objects[old] = ("IMG_0001.CR2", b"alt", "20251118T223000.0")
+        try:
+            self.run_series(type="light", target="Karte", count=1, exposure=1, pause=0, download="raw")
+            s = self.run_series(type="dark", target="Karte", count=3, exposure=1, pause=0, download="none")
+            name = os.path.basename(s["session"])
+            rows = [r for r in self.csv_rows(s) if r["typ"] == "Dark" and r["datei"].endswith(".CR2")]
+            self.assertEqual([r["kameradatei"] for r in rows], ["IMG_9999.CR2", "IMG_0001.CR2", "IMG_0002.CR2"])
+            self.assertEqual(st.gallery_session("studio", name)["on_card"], {"dark": 3})
+
+            card = dict(cam.objects)
+            gone = next(h for h, o in cam.objects.items() if o[0] == "IMG_0002.CR2")     # an der Kamera gelöscht
+            lost = cam.objects.pop(gone)
+            st.act_gallery_fetch({"session": name})
+            self.assertTrue(wait_for(lambda: not st.gallery_job["active"], 30), st.gallery_job)
+            job = st.gallery_job
+            self.assertEqual((job["error"], job["loaded"], job["kind"]), (None, 2, "fetch"))
+            self.assertIn("1 von 3 Bildern sind nicht auf der Karte", job["warnings"][0])
+            for r in rows[:2]:
+                with open(os.path.join(s["folder"], r["datei"]), "rb") as f:
+                    data = f.read()
+                self.assertIn(data, [o[1] for h, o in card.items() if h != old and o[0] == r["kameradatei"]])
+            self.assertEqual([r["geladen"] for r in self.csv_rows(s) if r["datei"].endswith(".CR2")],
+                             ["ja", "ja", "ja", studio.astro.NOT_FOUND])
+            sm = st.gallery_session("studio", name)
+            self.assertEqual((sm["on_card"], sm["not_found"], sm["calib"]["dark"]["n"]), ({}, {"dark": 1}, 2))
+
+            st.act_gallery_fetch({"session": name})                    # fehlt weiterhin: klare Meldung
+            self.assertTrue(wait_for(lambda: not st.gallery_job["active"], 30))
+            self.assertIn("andere Karte eingelegt oder gelöscht", st.gallery_job["error"])
+            cam.objects[gone] = lost                                   # richtige Karte wieder drin
+            st.act_gallery_fetch({"session": name})
+            self.assertTrue(wait_for(lambda: not st.gallery_job["active"], 30))
+            self.assertIsNone(st.gallery_job["error"])
+            self.assertEqual(cam.objects, card)                        # auf der Karte bleibt alles, wie es war
+            with self.assertRaisesRegex(studio.CameraError, "nichts mehr"):
+                st.act_gallery_fetch({"session": name})
+        finally:
+            cam.args.raw, cam.clock_offset, cam.next_img = False, 0, number
+            cam.objects.pop(old, None)
+
+    def test_9i_nachladen_wartet_und_behaelt_geladenes(self):
+        st, cam = self.st, self.cam
+        cam.args.raw = True
+        try:
+            s = self.run_series(type="dark", target="Abbruch", count=2, exposure=1,
+                                pause=0, download="none")
+        finally:
+            cam.args.raw = False
+        name, real, calls = os.path.basename(s["session"]), st.fetch_object, []
+
+        def fetch(handle, size, filename, progress=None):
+            calls.append(filename)
+            if len(calls) == 2:
+                raise studio.CameraError("Kamera nicht verbunden")
+            return real(handle, size, filename, progress)
+        st.fetch_object = fetch
+        try:
+            st.downloading = {"name": "LIGHT_neu.CR2", "total": 1, "got": 0}       # eine neue Aufnahme lädt gerade
+            st.act_gallery_fetch({"session": name})
+            self.assertTrue(wait_for(lambda: "wartet" in st.gallery_job["detail"], 20), st.gallery_job)
+            self.assertEqual(calls, [])
+            st.downloading = None
+            self.assertTrue(wait_for(lambda: not st.gallery_job["active"], 20))
+        finally:
+            st.fetch_object, st.downloading = real, None
+        self.assertIn("1 von 2 Bildern geladen", st.gallery_job["error"])
+        self.assertEqual(st.gallery_session("studio", name)["on_card"], {s["type"]: 1})
+        st.act_gallery_fetch({"session": name})                                    # nochmal holt den Rest
+        self.assertTrue(wait_for(lambda: not st.gallery_job["active"], 20))
+        self.assertEqual((st.gallery_job["error"], st.gallery_job["loaded"]), (None, 1))
+
+    def test_9h_nachladen_wird_abgelehnt(self):
+        st = self.st
+        s = self.run_series(type="dark", target="Ablehnen", count=1, exposure=1, pause=0, download="none")
+        name = os.path.basename(s["session"])
+        with self.assertRaisesRegex(studio.CameraError, "nichts mehr"):    # nur JPEG: hilft beim Stapeln nicht
+            st.act_gallery_fetch({"session": name})
+        with self.assertRaises(studio.CameraError):
+            st.act_gallery_fetch({"session": "../x"})
+        row = dict(self.csv_rows(s)[0], datei="DARK_x_0009.CR2", kameradatei="IMG_0009.CR2")
+        studio.astro.log_file(s["session"], row)
+        roots, other = st.gallery_roots, tempfile.mkdtemp()
+        st.gallery_roots = lambda: roots() + [{"key": "kamera", "label": "Kamera", "path": other}]
+        try:
+            with self.assertRaisesRegex(studio.CameraError, "anderen Ablage"):
+                st.act_gallery_fetch({"root": "kamera", "session": name})
+        finally:
+            st.gallery_roots = roots
+        shot = st.photos[0] if st.photos else None
+        st.act_bulb_start({"seconds": 0})
+        try:
+            with self.assertRaisesRegex(studio.CameraError, "gerade eine Aufnahme"):
+                st.act_gallery_fetch({"session": name})
+        finally:
+            st.act_bulb_stop({})                    # das Bild abwarten: sonst zählt es zur nächsten Serie
+            self.assertTrue(wait_for(lambda: st.photos and st.photos[0] is not shot, 20))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -131,6 +131,8 @@ mit Grafikkarte: siehe [rechner.md](rechner.md).
 1. **Prüfen**
    - Anzeige: wie viele Lights; welche Kalibrierbilder passen (Darks, Bias, Flats, Dark-Flats; nicht passende
      werden genannt); Hinweise auf Fehlendes (z. B. „Keine Flats – Vignettierung bleibt“).
+   - Warnung, wenn RAWs der Sitzung nur auf der Speicherkarte liegen, mit **Von der Kamera laden** – siehe
+     [Bilder von der Karte nachladen](#bilder-von-der-karte-nachladen).
    - **Lights prüfen** (etwa 0,5 s je Light) arbeitet wie der Live-Stack: Sterne finden, jedes Light einem
      Bildfeld zuordnen. Das größte Feld ist das Hauptfeld.
    - Gemeldet werden Lights mit **anderem Bildausschnitt**, mit wenigen Sternen (Wolken, Tau), mit unscharfen
@@ -191,6 +193,30 @@ Sensortemperatur, Brennweite, Blende, Objektiv, Dateien.
 | **Finder** | zeigt die Datei im Finder |
 | **Aussortieren / Zurücklegen** | verschiebt Bilder (RAW und JPEG) nach `<Sitzung>/verworfen/<Ordner>/` und zurück. Export und Siril lassen sie weg. Nichts wird gelöscht. |
 | **In Sitzung übernehmen …** | Einzelaufnahmen als Light (oder Kalibrierbild) einer Sitzung: verschieben, nach der Namenskonvention benennen (Zeit, ISO, Belichtung und Blende aus dem EXIF), in `serie.csv` eintragen (Spalte „geladen“: „übernommen“). Die Nummern laufen mit den Serien fort. |
+
+### Bilder von der Karte nachladen
+
+Serien laden Darks, Bias, Flats und Dark-Flats in der Vorgabe nicht auf den Mac. `serie.csv` hält fest, wie jedes
+Bild heißen soll und wie es auf der Karte heißt. **Von der Kamera laden** (Schritt 1) holt, was fehlt:
+
+- **Was:** nur RAWs, auch Lights (Serie mit „nur JPEG“). JPEGs bleiben auf der Karte, zum Stapeln braucht sie niemand.
+- **Zuordnung:** gleicher Kamera-Dateiname **und** passende Aufnahmezeit. Der Name allein genügt nicht: Nach
+  `IMG_9999` geht es bei `IMG_0001` weiter, und alte Bilder können genauso heißen. Wie weit die Kamera-Uhr von der des
+  Macs abweicht, liest das Studio aus den schon geladenen Bildern der Sitzung (bei M42 am 16.12.: 59 min 34 s
+  nach); dann dürfen 2 h fehlen. Ist noch keins geladen, gelten 26 h (falsche Zeitzone).
+- **Ablauf:** Die Kamera listet ihre Dateien, das Studio fragt die neuesten zuerst ab. Dann lädt es ein Bild nach dem
+  anderen und schreibt `serie.csv` nach jedem fort. Bricht die Verbindung ab, holt ein zweiter Klick den Rest. Neue
+  Aufnahmen gehen vor, das Nachladen wartet so lange.
+- **Sicher:** Auf der Karte ändert sich nichts, auf dem Mac wird nichts überschrieben.
+- **Nicht gefunden** (gelöscht, andere Karte): steht danach so in `serie.csv`; statt der Warnung bleibt ein Hinweis
+  mit **Nochmal suchen**.
+- **Dauer:** am Kabel 919 MB in 53 s (45 RAWs und JPEGs, mit gphoto2 über das Studio gemessen), über den Hotspot
+  ~20 s je RAW.
+
+**Rückfrage vor dem Stapeln:** Fehlen passende Darks oder Flats ganz, liegt mehr davon auf der Karte als auf dem Mac
+oder liegen dort noch Lights, fragt Schritt 2 nach: laden, trotzdem stapeln oder abbrechen. Bei PixInsight und Rechner zählt ein Master aus der
+Bibliothek nicht, denn WBPP nimmt unsere FITS-Masters nicht. Fehlende Bias allein lösen keine Rückfrage aus: Darks
+enthalten den Offset schon.
 
 ### FITS von unten nach oben (wie Siril)
 

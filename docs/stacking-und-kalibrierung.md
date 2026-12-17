@@ -50,9 +50,11 @@ Karte **„Serie für Stacking“** in der Oberfläche (API: `POST /api/series/s
   überschreibt also nichts. Programme sortieren die Dateien dadurch richtig, und die wichtigen Werte stehen
   auch ohne EXIF im Namen.
 - Bleibt ein Bild nur auf der Karte (Download aus), steht es trotzdem in `serie.csv`, mit dem
-  **Kamera-Dateinamen** (`IMG_1234.CR2`). So lassen sich die Dateien später von der Karte zuordnen.
+  **Kamera-Dateinamen** (`IMG_1234.CR2`). Vor dem Stapeln holt **Bilder → Von der Kamera laden** die RAWs nach
+  (siehe [nachbearbeitung.md](nachbearbeitung.md#bilder-von-der-karte-nachladen)).
 - `serie.csv`: `typ, nr, datei, kameradatei, ordner, start, belichtung_geplant_s, belichtung_ist_s, iso,
-  blende, zeit, modus, geladen`. `belichtung_ist_s` ist die gemessene Bulb-Zeit.
+  blende, zeit, modus, geladen`. `belichtung_ist_s` ist die gemessene Bulb-Zeit. `geladen`: `ja`, `nein (auf der
+  Karte)` oder `nein (nicht auf der Karte gefunden)`.
 
 ## 2. Empfohlener Ablauf für eine Nacht (EOS 6D, Stativ, ungekühlt)
 

@@ -487,6 +487,83 @@ def cull(out, rels, restore=False):
     return moved
 
 
+# ---------------------------------------------------------------- Serienbilder, die nur auf der Speicherkarte liegen
+CARD_TIME_LIMIT = 26 * 3600     # so weit darf die Kamera-Uhr danebenliegen (andere Zeitzone) …
+CARD_TIME_KNOWN = 2 * 3600      # … und so weit, wenn ihre Abweichung aus geladenen Bildern bekannt ist
+
+
+def on_card(out, session):
+    """Zeilen aus serie.csv, deren RAW nur auf der Speicherkarte liegt – beim Stapeln fehlt es. JPEGs zählen nicht:
+    gestapelt werden nur Rohbilder."""
+    base, rows = session_path(out, session), []
+    for r in astro.read_log(base):
+        folder, name = r.get("ordner"), r.get("datei") or ""
+        if not (r.get("geladen") or "").startswith("nein") or folder not in FRAME_FOLDERS:
+            continue
+        if kind_of(name) != "raw" or name != os.path.basename(name) or not r.get("kameradatei"):
+            continue
+        if not any(os.path.exists(os.path.join(base, *d, name)) for d in ((folder,), ("verworfen", folder))):
+            rows.append(r)                              # (von Hand kopierte Dateien zählen als da)
+    return rows
+
+
+def _time(text, fmt):
+    try:
+        return datetime.datetime.strptime(text or "", fmt)
+    except ValueError:
+        return None
+
+
+def clock_offset(out, session):
+    """Um wie viele Sekunden die Kamera-Uhr von der Uhr des Macs abweicht: EXIF-Zeit gegen serie.csv, an den
+    zuletzt geladenen RAWs der Sitzung. None, wenn keins da ist."""
+    base, offsets = session_path(out, session), []
+    for r in reversed(astro.read_log(base)):
+        p = os.path.join(base, r.get("ordner") or "", r.get("datei") or "")
+        if r.get("geladen") != "ja" or kind_of(p) != "raw" or not os.path.isfile(p):
+            continue                                    # („übernommen“: start stammt selbst aus dem EXIF)
+        start, shot = _time(r.get("start"), "%Y-%m-%d %H:%M:%S"), _time(meta_of(p).get("time"), "%Y-%m-%d %H:%M:%S")
+        if start and shot:
+            offsets.append((shot - start).total_seconds())
+        if len(offsets) == 5:
+            break
+    return sorted(offsets)[len(offsets) // 2] if offsets else None
+
+
+def card_deviation(row, card_time, offset):
+    """Wie weit (s) die Zeit einer Datei auf der Karte von der erwarteten abliegt; None = ein anderes Bild.
+    Der Name allein genügt nicht: Nach IMG_9999 zählt die Kamera wieder ab 0001, und auf der Karte können alte
+    Bilder gleichen Namens liegen."""
+    start = _time(row.get("start"), "%Y-%m-%d %H:%M:%S")
+    shot = _time((card_time or "")[:15], "%Y%m%dT%H%M%S")                # „20261216T223100.0“: Ende der Aufnahme
+    if not start or not shot:
+        return None
+    try:
+        exposure = float(row.get("belichtung_ist_s") or row.get("belichtung_geplant_s") or 0)
+    except ValueError:
+        exposure = 0.0
+    d = abs((shot - start).total_seconds() - exposure - (offset or 0))
+    return d if d <= (CARD_TIME_LIMIT if offset is None else CARD_TIME_KNOWN) else None
+
+
+def file_from_card(out, session, row, data):
+    """Von der Karte geladenes Bild unter seinem Seriennamen ablegen und in serie.csv als geladen vermerken."""
+    base = session_path(out, session)
+    folder = os.path.join(base, row["ordner"])
+    dest, tmp = os.path.join(folder, row["datei"]), os.path.join(folder, "." + row["datei"] + ".teil")
+    os.makedirs(folder, exist_ok=True)
+    if not os.path.exists(dest):                        # nie etwas überschreiben
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.rename(tmp, dest)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    astro.mark_loaded(base, [row["datei"]])
+    return dest
+
+
 # ---------------------------------------------------------------- Nachbearbeitung einer Sitzung
 CHECK_FILE = ".pruefung.json"
 COUNT_STARS = 300               # Sterne zählen bis hier (zum Ausrichten reichen die hellsten 100)
@@ -500,14 +577,18 @@ def session_summary(out, session, library):
     cal = {t: {"n": len(sets[t]["files"]), "skipped": sets[t]["skipped"], "from": sets[t]["from"],
                "master": sets[t]["master"]["name"] if sets[t]["master"] else None}
            for t in ("bias", "dark", "flat", "darkflat")}
-    hints = []
-    if not cal["dark"]["n"] and not cal["dark"]["master"]:
+    card, lost = {}, {}          # Typ → Anzahl RAWs noch auf der Speicherkarte bzw. dort schon vergeblich gesucht
+    for r in on_card(out, session):
+        counts, ftype = lost if r["geladen"] == astro.NOT_FOUND else card, FRAME_FOLDERS[r["ordner"]]
+        counts[ftype] = counts.get(ftype, 0) + 1
+    hints = []                                       # was auf der Karte liegt, meldet die Oberfläche extra
+    if not cal["dark"]["n"] and not cal["dark"]["master"] and "dark" not in card:
         hints.append("Keine passenden Darks – Hotpixel und Wärmerauschen bleiben. Darks mit ISO und Zeit der "
                      "Lights: Bibliothek → „Geführt aufnehmen …“.")
-    if not cal["flat"]["n"] and not cal["flat"]["master"]:
+    if not cal["flat"]["n"] and not cal["flat"]["master"] and "flat" not in card:
         hints.append("Keine Flats – Vignettierung und Staub bleiben (die Ecken werden später dunkler). "
                      "„Fertig entwickeln“ gleicht den Hintergrund aus, Flats wären besser.")
-    if not cal["bias"]["n"] and not cal["bias"]["master"] and not cal["dark"]["n"]:
+    if not cal["bias"]["n"] and not cal["bias"]["master"] and not cal["dark"]["n"] and not {"bias", "dark"} & set(card):
         hints.append("Weder Bias noch Darks – als Offset dient der Schwarzwert der Kamera.")
     check = None
     try:
@@ -534,7 +615,7 @@ def session_summary(out, session, library):
         r["finished_jpg"] = hits[0][0] if hits else None
         r["finished_by"] = sorted({h[2] for h in hits})
     return {"session": session, "lights": len(lights), "lights_raw": sum(kind_of(p) == "raw" for p in lights),
-            "calib": cal, "hints": hints, "check": check, "results": results[:8],
+            "calib": cal, "on_card": card, "not_found": lost, "hints": hints, "check": check, "results": results[:8],
             "pixinsight": os.path.isdir(os.path.join(base, "pixinsight"))}
 
 

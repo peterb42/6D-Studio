@@ -51,6 +51,8 @@ MODES = {"AV": MODE_AV, "M": MODE_M, "B": MODE_B}
 SHUTTER_BULB = 0x0C
 
 # Befehle laut GetDeviceInfo der echten 6D (Auszug) – ohne BulbStart/BulbEnd, wie bei der 6D
+CARD_FOLDERS = {0x90000000: ("DCIM", 0), 0x91900000: ("100CANON", 0x90000000)}     # Handle → (Name, Ordner darüber)
+IMAGE_FOLDER = 0x91900000
 OPS_6D = [0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x1007, 0x1008, 0x1009, 0x100A, 0x101B,
           0x910F, 0x9110, 0x9114, 0x9115, 0x9116, 0x9117, 0x911D, 0x9128, 0x9129, 0x9153, 0x9155, 0x9158, 0x9159]
 CAM_GUID = bytes.fromhex("00000000000000000100" + "2c9efcca9f95")
@@ -357,7 +359,8 @@ class Camera:
         self.events = []
         self.stars = make_stars()
         self.frames = {}
-        self.objects = {}
+        self.objects = {}                    # Handle → (Name, Daten, Aufnahmezeit nach der Kamera-Uhr)
+        self.clock_offset = args.clock       # die Kamera-Uhr geht so viele Sekunden vor (−3600: 1 h nach)
         self.next_handle, self.next_img = 0x9001, 9901
         self.exposure = None
         self.focus = args.focus
@@ -497,17 +500,19 @@ class Camera:
                                        sky=None if self.cap or lit else (4, 9, 6.3), stars=stars,
                                        sigma=1.1 + 0.03 * abs(self.focus), gain=light,
                                        panel=tuple(level * c for c in PANEL_COLOR) if lit else None)
+            start = time.localtime(time.time() - seconds + self.clock_offset)
             meta = {"exposure": seconds, "iso": int(round(iso_value(p[P_ISO]))), "temp": temp,
-                    "time": time.strftime("%Y:%m:%d %H:%M:%S"), "fnumber": round(f_number(p[P_APERTURE]), 1),
+                    "time": time.strftime("%Y:%m:%d %H:%M:%S", start), "fnumber": round(f_number(p[P_APERTURE]), 1),
                     "focal": FOCAL, "lens": LENS}
             files.insert(0, ("CR2", 0xB103, dng_bytes(pixels, meta)))
         with self.lock:
             number = self.next_img
-            self.next_img += 1
+            self.next_img = number % 9999 + 1        # nach IMG_9999 kommt IMG_0001
+            taken = time.strftime("%Y%m%dT%H%M%S.0", time.localtime(time.time() + self.clock_offset))
             for ext, fmt, data in files:
                 handle, name = self.next_handle, "IMG_%04d.%s" % (number, ext)
                 self.next_handle += 1
-                self.objects[handle] = (name, data)
+                self.objects[handle] = (name, data, taken)
                 nm = name.encode() + b"\0"
                 payload = bytearray(0x20 + len(nm))  # ObjectAddedEx: Handle @8, Speicher @0x0c, Format @0x10,
                 struct.pack_into("<IIH", payload, 0, handle, 0x00010001, fmt)     # Größe @0x1c, Name @0x28
@@ -518,10 +523,21 @@ class Camera:
             self.events.append(rec(E_STORAGE_INFO, struct.pack("<I", 0x00010001)))
 
     def object_info(self, handle):
-        name, data = self.objects[handle]
-        return (struct.pack("<IHHIHIIIIIIIHII", 0x00010001, 0x3801, 0, len(data), 0, 0, 0, 0,
-                            PHOTO_W, PHOTO_H, 8, 0x90000000, 0, 0, 0)
-                + ptp_string(name) + ptp_string("20261117T230000") + ptp_string("20261117T230000") + ptp_string(""))
+        if handle in CARD_FOLDERS:
+            name, parent = CARD_FOLDERS[handle]
+            data, taken, fmt = b"", "20260408T065311.0", 0x3001
+        else:
+            name, data, taken = self.objects[handle]
+            parent, fmt = IMAGE_FOLDER, 0xB103 if name.endswith(".CR2") else 0x3801
+        return (struct.pack("<IHHIHIIIIIIIHII", 0x00010001, fmt, 0, len(data), 0, 0, 0, 0,
+                            PHOTO_W, PHOTO_H, 8, parent, 0, 0, 0)
+                + ptp_string(name) + ptp_string(taken) + ptp_string(taken) + ptp_string(""))
+
+    def object_handles(self, parent):
+        """Wie die 6D: 0 = alles samt Ordnern, 0xFFFFFFFF = oberste Ebene, sonst der Inhalt eines Ordners."""
+        above = 0 if parent == 0xFFFFFFFF else parent
+        folders = [h for h, (_, p) in CARD_FOLDERS.items() if parent == 0 or p == above]
+        return folders + (sorted(self.objects) if parent in (0, IMAGE_FOLDER) else [])
 
     def device_info(self):
         def arr(v):
@@ -604,8 +620,13 @@ class Camera:
                 if self.props[P_AEMODE] == MODE_B:
                     return OK, None, (3,)                            # löst im Modus B nicht aus
                 return self.release_on(), None, (0,)
+            if code == 0x1004:
+                return OK, struct.pack("<II", 1, 0x00010001), ()
+            if code == 0x1007:
+                handles = self.object_handles(params[2] if len(params) > 2 else 0)
+                return OK, struct.pack("<I%dI" % len(handles), len(handles), *handles), ()
             if code in (0x1008, 0x1009, 0x101B):
-                if not params or params[0] not in self.objects:
+                if not params or params[0] not in self.objects and (code != 0x1008 or params[0] not in CARD_FOLDERS):
                     return 0x2009, None, ()                          # InvalidObjectHandle
                 if code == 0x1008:
                     return OK, self.object_info(params[0]), ()
@@ -891,6 +912,7 @@ def parse_args(argv=None):
     p.add_argument("--panel", action="store_true", help="Leuchtfläche vor dem Objektiv (Flats)")
     p.add_argument("--temp", type=float, default=10.0, help="Umgebungstemperatur in °C")
     p.add_argument("--sky-speed", type=float, default=1.0, help="Himmelsdrehung beschleunigen (1 = echt)")
+    p.add_argument("--clock", type=float, default=0, help="Kamera-Uhr geht N Sekunden vor (negativ: nach)")
     p.add_argument("--control", metavar="DATEI", help="Befehle aus dieser Datei lesen (wie die Konsole)")
     p.add_argument("-v", "--verbose", action="store_true", help="jeden Befehl protokollieren")
     p.add_argument("-q", "--quiet", action="store_true")

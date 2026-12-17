@@ -122,7 +122,7 @@ Nimmt eine Folge gleichartiger Bilder auf und legt sie Siril-gerecht ab.
 | **Anzahl** | 1–999 Bilder. |
 | **Belichtung** | Nur im Modus B (Lights, Darks); im Modus M gilt die Zeit der Kamera, sie wird angezeigt. |
 | **Pause** | Wartezeit zwischen den Bildern (0–600 s). |
-| **Auf den Mac** | alles · nur RAW · nur JPEG (schnell) · nichts (bleibt auf der Karte). Bei RAW+JPEG spart „nur RAW“ für den Live-Stack die halbe Wartezeit. |
+| **Auf den Mac** | alles · nur RAW · nur JPEG (schnell) · nichts (bleibt auf der Karte; die RAWs lassen sich vor dem Stapeln [nachladen](#bildverwaltung)). Bei RAW+JPEG spart „nur RAW“ für den Live-Stack die halbe Wartezeit. |
 | **Serie starten** / **Nach diesem Bild stoppen** | Zweiter Klick auf Stopp: sofort (eine laufende Bulb-Belichtung wird beendet und gespeichert). |
 
 | Bildtyp | Moduswahlrad | Zeit |
@@ -261,9 +261,13 @@ Wahl merkt sich der Browser).
 
 1. **Prüfen**
    - Zeigt, wie viele Lights es gibt, welche Kalibrierbilder passen und was fehlt.
+   - Liegen RAWs der Sitzung nur auf der Speicherkarte (Serie mit „Auf den Mac: nichts“ oder „nur JPEG“), steht
+     hier eine Warnung. **Von der Kamera laden** holt sie über Kabel oder WLAN und sortiert sie ein; auf der Karte
+     ändert sich nichts. Was dort fehlt, merkt sich das Studio (**Nochmal suchen**, z. B. nach dem Kartenwechsel).
    - **Lights prüfen** (~0,5 s je Light) findet Lights mit anderem Bildausschnitt, Wolken, unscharfen Sternen oder
      hellem Himmel. **N aussortieren** legt sie nach `verworfen/`.
 2. **Stapeln** – läuft im Hintergrund, mit Schritt und Fortschritt; danach löscht das Studio die Zwischenbilder.
+   Fehlen Darks oder Flats oder liegen sie noch auf der Karte, fragt es vorher nach.
    - **Mit PixInsight stapeln:** WBPP ohne Oberfläche – kalibrieren, debayern, bewerten und gewichten,
      ausrichten, lokal normalisieren, stapeln, Ränder beschneiden. Ergebnis `pixinsight/wbpp_<n>x<Zeit>s.xisf`.
      Etwa 10 s je Light auf einem M1; bei 12 Lights 7,8 GB Zwischenbilder.
@@ -398,6 +402,13 @@ Alle Ereignisse (Verbindung, Aufnahmen, Downloads, Live-Stack, Masters, Fehler) 
 | `sim [optionen]`, `sim-cmd <befehl>`, `sim-stop` | Simulierte 6D – siehe [Simulator](#ohne-kamera-der-simulator) |
 
 ## Änderungen
+
+**17.12.2026**
+- **Kalibrierbilder von der Karte nachladen:** Darks, Bias und Flats bleiben normalerweise auf der Speicherkarte –
+  beim Stapeln fehlten sie dann stillschweigend (Streifen, Staubflecken). Jetzt warnt die Bildverwaltung, fragt vor dem
+  Stapeln ohne Darks oder Flats nach und holt die RAWs mit **Von der Kamera laden**. Zugeordnet wird nach Name und
+  Aufnahmezeit, denn nach `IMG_9999` zählt die 6D wieder ab `IMG_0001`. An der echten Karte geprüft: 45 von 45
+  Bildern in 0,9 s gefunden.
 
 **16.12.2026**
 - **USB-Kabel:** Hielt der macOS-Dienst `ptpcamerad` die Kamera fest und ließ sich nicht normal beenden, kam das
