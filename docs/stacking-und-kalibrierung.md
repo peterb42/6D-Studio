@@ -73,7 +73,8 @@ Vignettierung und Staub; sie gehören zu Optik, Blende und Fokus. **Dark-Flats**
 
 **Temperatur bei DSLRs:** Das Wärmesignal verdoppelt sich grob alle ~6 °C. Die 6D schreibt eine
 Gehäusetemperatur (`CameraTemperature`) in die EXIF-Daten. Für eine **Dark-Bibliothek** sortiert man Darks nach
-ISO, Zeit und Temperatur (±2–3 °C) und nimmt passende Darks zu den Lights. Siril bietet für DSLRs außerdem
+ISO, Zeit und Temperatur (±2–3 °C) und nimmt passende Darks zu den Lights – das übernimmt die
+[Darkverwaltung](#darkverwaltung). Siril bietet für DSLRs außerdem
 **Dark-Optimierung** an, die das Master-Dark an das Rauschen der Lights anpasst. Das hilft, wenn die Temperatur
 nicht genau passt.
 
@@ -196,8 +197,9 @@ echten CR2 geprüft – ISO, Blende und Zeit an den Nachbarpositionen stimmen mi
 
 **Automatische Auswahl** beim ersten RAW eines Live-Stacks (gleiche Kamera und Bildgröße):
 - **Bias:** gleiche ISO, das neueste.
-- **Dark:** gleiche ISO; zuerst gleiche Zeit (±5 %), dann die nächste Temperatur, dann das neueste. Mit
-  Dark-Optimierung auch Darks mit 0,5- bis 4-facher Zeit (k gleicht aus), gleiche Zeit bleibt bevorzugt.
+- **Dark:** gleiche ISO und Zeit (±5 %), höchstens die erlaubte Abweichung neben der Temperatur des Lights (Vorgabe
+  5 °C, siehe [Darkverwaltung](#darkverwaltung)); davon die nächste Temperatur, dann das neueste. Mit Dark-Optimierung
+  auch andere Temperaturen und 0,5- bis 4-fache Zeit (k gleicht aus), gleiche Zeit bleibt bevorzugt.
 - **Flat:** gleiche Optik – Blende (±6 %), Brennweite (±3 %) und Objektiv müssen passen, soweit beide sie kennen;
   vollständig bekannte Optik zuerst, dann das neueste. ISO und Zeit spielen keine Rolle (der Flat wird normiert).
   Passt keiner, rechnet der Live-Stack ohne Flat und sagt das in der Kalibrierzeile.
@@ -251,6 +253,44 @@ spätere Nächte das passende Dark nimmt – die Dark-Optimierung gleicht den Re
 dem Abbauen (20–30): Staub wandert, und schon ein anderer Fokus ändert die Vignettierung. Dark-Flats nur bei
 Flat-Zeiten ab etwa 1 s.
 
+### Darkverwaltung
+
+Für das Stapeln ganzer Sitzungen wählt `studio/darks.py` die Darks – aus **allen** Sitzungen der Ablage, nicht nur aus
+der eigenen. Zu sehen unter **Bilder → Darkverwaltung**.
+
+**Satz:** Darks einer Sitzung mit gleicher Kamera, ISO und Zeit (±5 %). Nach der Sensortemperatur aus der CR2 wird
+geteilt: an Lücken ab 3 °C (kalt begonnen, später warm wiederholt) und so, dass ein Satz höchstens 10 °C umfasst. Es gibt
+keine Datenbank – was in `<Sitzung>/darks/` liegt, gehört dazu, ebenso Masters, deren Rohbilder weg sind. Der
+Master gehört über `SOURCE`/`FIRSTIMG` zum Satz (ältere ohne diese Angaben über die Aufnahmezeit).
+
+**Bedarf:** ISO, Zeit und mittlere Temperatur (Median) von bis zu 25 über die Serie verteilten Lights. Die Kamera wird
+unterwegs wärmer; ein einzelnes Light wäre nicht typisch.
+
+**Auswahl:**
+1. Gleiche Kamera, ISO und Zeit; mittlere Temperatur des Satzes höchstens ±5 °C neben den Lights (einstellbar 1–20,
+   gespeichert in `Bibliothek/einstellungen.json`). Bei ~6 °C je Verdopplung sind 5 °C schon etwa Faktor 1,8 im
+   Wärmesignal – ±3 °C ist besser, wenn genug Sätze da sind. Ist eine der Temperaturen unbekannt, zählt der Satz als
+   gerade noch passend.
+2. Unter den passenden: Rohbilder vor reinem Master (WBPP nimmt unsere FITS-Masters nicht), ab 10 Bilder vor weniger,
+   nähere Temperatur (in Stufen von 2 °C), eigene Sitzung, neuere Darks.
+3. Passt keiner, nimmt das Studio die Darks der eigenen Sitzung trotzdem und nennt die Abweichung; Hotpixel treffen sie
+   auch dann. Fremde Darks mit falscher Temperatur nimmt es nie.
+
+**Beispiele aus den echten Sitzungen:** M42 (ISO 400, 15 s, 25 °C) passt zu seinen 20 eigenen Darks (21–30 °C).
+TenneMilkyway (ISO 800, 3,2 s): Lights 36 °C, Darks 27 °C – 9 °C zu kalt, also Warnung.
+
+**Aufnehmen:** **Darks aufnehmen …** bei einer Sitzung öffnet die geführte Aufnahme mit deren Bedarf. Das Studio stellt
+ISO und Zeit ein (Modus B; in M bis 30 s, nur Zeiten, die es dort gibt), die Darks kommen nach `<Nacht>_Darks/darks/`.
+Nach jedem RAW vergleicht es die Sensortemperatur mit den Lights: zu kalt – weiter belichten oder Livebild laufen
+lassen; zu warm – abkühlen lassen. Es bricht nicht ab; was nicht passt, wird ein eigener Satz für andere Nächte,
+sobald die Temperaturen weit genug auseinanderliegen.
+
+**Masters** entstehen von selbst nach einer Dark-Serie mit RAW auf dem Mac (ab 3 Bildern) und nach dem Nachladen von
+der Karte, immer aus dem ganzen Satz. Ändert sich der Satz, gilt der Master als veraltet (**Master erstellen**).
+
+**Platz:** Die Rohbilder liegen weiter in ihrer Sitzung (~25 MB je Dark). Wer alte Sitzungen löscht, sollte `darks/`
+behalten – sonst bleibt nur der Master, den WBPP nicht nimmt.
+
 ## 6. Ohne Kamera ausprobieren
 
 ```bash
@@ -272,6 +312,8 @@ Der Simulator erzeugt RAWs (DNG-Inhalt mit Endung .CR2, 1368 × 912, mit Blende,
 Die Tests (`tests/test_livestack.py`, `tests/test_simulator.py`) prüfen damit u. a.:
 - k = 0,5 bei 6 °C kälteren Lights, Drehung 3,76° nach 15 min, Master mit kosmischem Treffer.
 - Geführte Darks → Master → automatische Auswahl im Live-Stack.
+- Lights ohne passende Darks → Darks nach Bedarf (erst zu kalt, dann passend) → von selbst gewählt; Auswahlregeln
+  einzeln in `tests/test_darks.py`.
 - Master-Flat mit Dark-Flat: Normierung je Farbkanal, Staubring sichtbar, kein passender Flat bei anderer Blende.
 - Geführte Flats in Av → Rückmeldung 40 % → Dark-Flats mit von selbst gestellter ISO und Zeit → Master-Flat neu mit
   Dark-Flat → Live-Stack wählt ihn, die Analyse meldet „Flat gleicht die Vignettierung aus“.

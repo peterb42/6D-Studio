@@ -14,6 +14,7 @@ import os
 import struct
 import subprocess
 import tempfile
+import threading
 import zlib
 
 try:
@@ -133,6 +134,25 @@ def read_meta(path):
                         meta["temp"] = float(t)
     except (OSError, KeyError, struct.error, ValueError, IndexError, TypeError):
         pass
+    return meta
+
+
+_meta_cache, _meta_lock = {}, threading.Lock()
+
+
+def meta_cached(path):
+    """read_meta, gemerkt nach Änderungszeit. Fehlt die Datei, sind alle Werte None."""
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return read_meta(path)
+    with _meta_lock:
+        hit = _meta_cache.get(path)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    meta = read_meta(path)
+    with _meta_lock:
+        _meta_cache[path] = (mtime, meta)
     return meta
 
 

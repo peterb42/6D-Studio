@@ -142,6 +142,15 @@ table.mini td.why{color:var(--muted)}
 .fstep ul{margin:0;padding-left:16px;color:var(--muted)}
 .fask{border:1px solid var(--warn);border-radius:7px;padding:7px 9px;display:flex;flex-direction:column;gap:6px}
 .fres{display:flex;flex-direction:column;gap:6px}
+.dkm{font-size:13px;display:flex;flex-direction:column;gap:10px}
+.dkm h3{margin:6px 0 0;font-size:14px}
+.dkm table.mini{font-size:12.5px;margin-top:0}
+.dkm table.mini td{padding:6px 4px}
+.dkm .btn{font-size:12px;padding:4px 8px}
+.dkm .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.dkm td .row{justify-content:flex-end;margin-top:0}
+.dkm select{width:auto}
+.dkm .nw{white-space:nowrap}
 .fitem{display:grid;grid-template-columns:64px 1fr;gap:4px 8px;align-items:center}
 .fitem img{width:64px;height:43px;object-fit:cover;border-radius:4px;background:#000;cursor:zoom-in}
 .fitem .row{grid-column:2;margin:0}
@@ -172,6 +181,7 @@ table.mini td.why{color:var(--muted)}
 .step.done::before{content:"✓";background:#16351f;border-color:var(--ok);color:var(--ok)}
 .step.now::before{border-color:var(--accent);color:#fff}
 .step b{display:block;margin-bottom:4px}
+.step .fask b{display:inline}
 .check{display:flex;gap:8px;align-items:flex-start;margin:5px 0;font-size:13px;cursor:pointer}
 .check input{margin-top:3px}
 .auto{font-size:13px;margin:3px 0}
@@ -239,8 +249,9 @@ body.night #red{display:block}
         <section class="galmain">
           <div class="galjob" id="galJob" hidden></div>
           <div class="flow" id="galFlow" hidden></div>
+          <div class="dkm" id="galDarks" hidden></div>
           <div class="rcfg" id="galRcfg" hidden></div>
-          <div class="galbar">
+          <div class="galbar" id="galBar">
             <b id="galTitle"></b><span class="hint" id="galSub"></span><span class="spacer"></span>
             <button class="btn" id="galAll" title="Alle auswählen / keine">Alle</button>
             <button class="btn primary" id="galFinish" hidden title="Mit Siril: Hintergrund entfernen, Grünstich weg, strecken – als JPEG und TIFF">Fertig entwickeln</button>
@@ -421,6 +432,7 @@ body.night #red{display:block}
               <button class="btn wk" data-k="bias">Bias</button><button class="btn wk" data-k="dark">Darks</button>
               <button class="btn wk" data-k="flat">Flats</button><button class="btn wk" data-k="darkflat">Dark-Flats</button>
             </div>
+            <div class="fask" id="wzNeed" style="margin-top:6px" hidden></div>
             <div class="hint" id="wzWhat" style="margin-top:6px"></div>
           </div>
           <div class="step" id="wz2"><b>Kamera vorbereiten</b>
@@ -603,9 +615,14 @@ function render() {
   $('#shootBtn').disabled = !S.connected || S.bulb_mode || b.active || seriesOn;
   renderSeries();
   renderLive();
-  if (S.library_seq !== libSeq) { libSeq = S.library_seq; loadLibrary(); }
+  if (S.library_seq !== libSeq) {
+    if (libSeq >= 0 && view === 'gallery') loadGallery(true);      // neuer Master: Auswahl der Darks neu
+    libSeq = S.library_seq; loadLibrary();
+  }
   renderLibrary();
   if (view === 'gallery') renderGalJob();
+  const building = !!(S.master_job && S.master_job.active);
+  if (building !== GAL.building) { GAL.building = building; if (GAL.source === 'darks') renderDarks(); }   // Knöpfe sperren
 
   // Fotos
   const ph = S.photos;
@@ -929,7 +946,8 @@ function lightMatch(m, ll, lf) {
   if (m.kind === 'darkflat')                             // ISO und Zeit der letzten Flats
     return !!lf && m.iso === lf.iso && !!(lf.exposure && m.exposure) && Math.abs(m.exposure / lf.exposure - 1) <= 0.25;
   if (!ll || m.iso !== ll.iso) return false;
-  return m.kind === 'bias' || !!(ll.exposure && m.exposure && Math.abs(m.exposure / ll.exposure - 1) <= 0.05);
+  const warm = m.temp === null || ll.temp === null || ll.temp === undefined || Math.abs(m.temp - ll.temp) <= (LIB.dark_tol || 5);
+  return m.kind === 'bias' || !!(ll.exposure && m.exposure && Math.abs(m.exposure / ll.exposure - 1) <= 0.05 && warm);
 }
 function masterDetail(m) {                               // Spalte „Zeit / Optik“
   if (m.kind === 'flat') return fmtOptics(m);
@@ -955,7 +973,7 @@ function renderLibrary() {
   $('#libBuild').disabled = !!miss || !$('#libSrc').value || !!(S.master_job && S.master_job.active);
   if (LIB) {
     const ll = S.last_light, lf = S.last_flat;
-    const key = JSON.stringify([LIB.masters, ll && [ll.iso, ll.exposure, ll.fnumber, ll.focal], lf && [lf.iso, lf.exposure]]);
+    const key = JSON.stringify([LIB.masters, LIB.dark_tol, ll && [ll.iso, ll.exposure, ll.temp, ll.fnumber, ll.focal], lf && [lf.iso, lf.exposure]]);
     if ($('#libTable').dataset.key !== key) {
       $('#libTable').dataset.key = key;
       $('#libTable').className = LIB.masters.length ? '' : 'hint';
@@ -1004,7 +1022,7 @@ const WIZ_TEXT = {
   bias: 'Bias = Ausleserauschen und Offset des Sensors, kürzeste Zeit (1/4000). Je ISO einmal 40–50 Stück – gern ' +
         'zu Hause, sie ändern sich kaum. Werden von Lights, Darks und Flats abgezogen.',
   dark: 'Darks = Wärmerauschen und Hotpixel. Gleiche ISO und Zeit wie die Lights, 15–30 Stück – am besten direkt ' +
-        'nach den Lights, solange die Kamera gleich warm ist. Die Dark-Optimierung gleicht kleine Temperatur­unterschiede aus.',
+        'nach den Lights, solange die Kamera gleich warm ist. Sie kommen in die Darkverwaltung (Bilder) und gelten für alle Sitzungen, zu denen sie passen.',
   flat: 'Flats = Lichtabfall zu den Rändern (Vignettierung) und Staubschatten. Gleichmäßig helle Fläche vor dem ' +
         'Objektiv, Fokus und Blende genau wie bei den Lights. Modus Av, ISO 100–400, 20–30 Stück – direkt nach den Lights, ' +
         'bevor jemand am Objektiv dreht. Der Live-Stack teilt jedes Light durch den Master-Flat.',
@@ -1024,7 +1042,7 @@ const WIZ_MANUAL = {
   darkflat: ['Objektivdeckel drauf', 'Sucher abgedeckt (Okularabdeckung am Kameragurt)', 'Bildqualität RAW oder RAW+JPEG'],
 };
 const WIZ_COUNT = {bias: 40, dark: 20, flat: 25, darkflat: 25};
-let wiz = {open: false, kind: store.get('wiz.kind', 'dark'), sid: null};
+let wiz = {open: false, kind: store.get('wiz.kind', 'dark'), sid: null, need: null};   // need: Bedarf einer Sitzung
 const DARK_MIN_EXPOSURE = 0.8;             // wie calib.DARK_MIN_EXPOSURE: kürzere Darks sind nur Bias
 const FLAT_LEVEL = [0.2, 0.8];             // wie calib.FLAT_LEVEL
 const pct = x => `${Math.round(x * 100)} %`;
@@ -1059,11 +1077,26 @@ function darkflatChecks() {
   } else out.push([null, 'Keine Flats seit dem Start des Studios – ISO und Zeit der Flats von Hand einstellen']);
   return out;
 }
+function darkTempCheck(need, s) {                       // Sensortemperatur der laufenden Serie gegen die Lights
+  const t = (s && s.dark_temps) || [], tol = (LIB && LIB.dark_tol) || 5;
+  if (need.temp === null) return [true, 'Temperatur der Lights unbekannt – am besten direkt nach ihnen aufnehmen'];
+  if (!t.length) return [true, `Lights hatten ${fmtTemp(need.temp)} – das Studio misst den Sensor beim ersten Dark (erlaubt ±${tol})`];
+  const now = t[t.length - 1], off = now - need.temp, fit = t.filter(x => Math.abs(x - need.temp) <= tol).length;
+  const sum = t.length > 1 ? ` · ${fit} von ${t.length} passen` : '';
+  if (Math.abs(off) <= tol) return [true, `Sensor ${fmtTemp(now)} – passt zu den Lights (${fmtTemp(need.temp)})${sum}`];
+  return [null, `Sensor ${fmtTemp(now)}, die Lights hatten ${fmtTemp(need.temp)}${sum} – `
+    + (off < 0 ? 'noch zu kalt: weiter belichten oder das Livebild laufen lassen wärmt ihn auf' : 'zu warm: Kamera ausschalten und abkühlen lassen')];
+}
 function wizChecks() {
   const ll = S.last_light, k = wiz.kind, out = [];
   const s = S.series, mine = s && wiz.sid && s.started === wiz.sid;
   if (k === 'flat') return flatChecks(ll, mine ? s : null);
   if (k === 'darkflat') return darkflatChecks();
+  if (k === 'dark' && wiz.need) {
+    const n = wiz.need, m = S.mode, long = n.exposure > 30;
+    return [[m === 'B' || (m === 'M' && !long), m === 'B' || (m === 'M' && !long) ? `Moduswahlrad ${m}` : `Moduswahlrad auf ${long ? 'B' : 'B oder M'} stellen`],
+      [true, `ISO ${n.iso} und ${fmtExp(n.exposure)} stellt das Studio ein`], darkTempCheck(n, mine ? s : null)];
+  }
   const mode = S.mode, modeOk = k === 'bias' ? mode === 'M' : (mode === 'B' || mode === 'M');
   out.push([modeOk, modeOk ? `Moduswahlrad ${mode}` : `Moduswahlrad auf ${k === 'bias' ? 'M' : 'B (oder M)'} stellen`]);
   const iso = S.iso.label;
@@ -1100,6 +1133,12 @@ function renderWizard() {
   const k = wiz.kind;
   $$('.wk').forEach(b => b.classList.toggle('on', b.dataset.k === k));
   $('#wzWhat').textContent = WIZ_TEXT[k];
+  $('#wzNeed').hidden = !wiz.need;
+  if (wiz.need) {
+    const h = `<div>Für <b>${esc(dkTarget(wiz.need.session))}</b>: Darks mit <b>ISO ${wiz.need.iso} · ${fmtExp(wiz.need.exposure)}</b>`
+      + `${wiz.need.temp === null ? '' : ` bei <b>~${fmtTemp(wiz.need.temp)}</b>`}. <button class="x" id="wzFree">ohne Vorgabe</button></div>`;
+    if ($('#wzNeed').dataset.key !== h) { $('#wzNeed').dataset.key = h; $('#wzNeed').innerHTML = h; }
+  }
   if ($('#wzManual').dataset.kind !== k) {                 // Punkte zum Abhaken je Bildtyp
     $('#wzManual').dataset.kind = k;
     $('#wzManual').innerHTML = WIZ_MANUAL[k].map(t => `<label class="check"><input type="checkbox" class="wc"> ${esc(t)}</label>`).join('');
@@ -1115,10 +1154,10 @@ function renderWizard() {
   $('#wz2').className = 'step ' + (manual && autoOk ? 'done' : 'now');
   $('#wz3').className = 'step ' + (mine && !running ? 'done' : manual && autoOk ? 'now' : '');
   $('#wz4').className = 'step ' + (jobMine && !job.active && !job.error ? 'done' : jobMine ? 'now' : '');
-  $('#wzExpRow').hidden = !(k === 'dark' && S.bulb_mode);
+  $('#wzExpRow').hidden = !(k === 'dark' && S.bulb_mode && !wiz.need);
   const lf = S.last_flat, n = +$('#wzCount').value || 0;
   const exp = k === 'bias' ? 0 : k === 'flat' ? 0.1 : k === 'darkflat' ? (lf && lf.exposure) || 0.1
-    : S.bulb_mode ? wizExposure() : parseShutter(S.shutter.label);
+    : wiz.need ? wiz.need.exposure : S.bulb_mode ? wizExposure() : parseShutter(S.shutter.label);
   $('#wzTime').textContent = n ? `Aufnahme ≈ ${fmt(n * (exp + 3))} · Download der RAWs ≈ ${fmt(n * 25)} (~25 MB je Bild über den Hotspot, läuft nebenher)` : '';
   $$('.wc, .wk, #wzCount, #wzMin, #wzSec').forEach(el => el.disabled = !!running);
   $('#wzStart').disabled = !S.connected || !manual || !autoOk || !!(s && s.active) || S.bulb.active || !!S.imaging
@@ -1130,11 +1169,12 @@ function renderWizard() {
     : !jobMine ? (s.error ? `Serie abgebrochen: ${s.error}` : 'Warte auf die Downloads …')
     : job.error ? `Fehler: ${job.error}`
     : job.active ? `${job.phase}${job.total ? ` · ${job.done}/${job.total}` : ''}`
-    : `Fertig: ${job.results.map(r => r && r.name).filter(Boolean).join(', ')} – steht in der Bibliothek und wird beim Live-Stack automatisch gewählt.`;
+    : `Fertig: ${job.results.map(r => r && r.name).filter(Boolean).join(', ')} – ${k === 'dark' ? 'steht in der Darkverwaltung und wird beim Stapeln und im Live-Stack automatisch gewählt, wenn ISO, Zeit und Temperatur passen.' : 'steht in der Bibliothek und wird beim Live-Stack automatisch gewählt.'}`;
 }
 function wizSetKind(k) {
   wiz.kind = WIZ_TEXT[k] ? k : 'dark';
   k = wiz.kind;
+  if (k !== 'dark') wiz.need = null;
   store.set('wiz.kind', k);
   $('#wzCount').value = WIZ_COUNT[k];
   if (k === 'dark' && S && S.last_light && S.last_light.exposure) {
@@ -1146,12 +1186,21 @@ function wizSetKind(k) {
 $$('.wk').forEach(b => b.onclick = () => wizSetKind(b.dataset.k));
 $('#wzManual').addEventListener('change', () => S && renderWizard());
 ['#wzCount', '#wzMin', '#wzSec'].forEach(id => $(id).addEventListener('input', () => S && renderWizard()));
+function wizFor(need, session) {                         // Darks für den Bedarf einer Sitzung (oder frei)
+  wiz.need = need ? {iso: need.iso, exposure: need.exposure, temp: need.temp, session} : null;
+  wiz.open = true;
+  if (!(S.series && S.series.active)) wiz.sid = null;
+  wizSetKind('dark');
+  $('#libCard').scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+$('#wzNeed').addEventListener('click', e => { if (e.target.id === 'wzFree' && !(S.series && S.series.active)) { wiz.need = null; renderWizard(); } });
 $('#wizOpen').onclick = () => { wiz.open = true; wizSetKind(wiz.kind); };
 $('#wzClose').onclick = () => { wiz.open = false; renderWizard(); };
 $('#wzStart').onclick = async () => {
   const k = wiz.kind, before = S.series ? S.series.started : null;
   const ok = await api('/api/series/start', {
-    type: k, target: $('#sTarget').value.trim() || 'Kalibrierung', count: +$('#wzCount').value || 20,
+    need: k === 'dark' ? wiz.need : null,
+    type: k, target: wiz.need ? 'Darks' : $('#sTarget').value.trim() || 'Kalibrierung', count: +$('#wzCount').value || 20,
     exposure: wizExposure(), pause: k === 'bias' || k === 'darkflat' ? 0.5 : 1, master: true, download: 'raw'});
   if (ok && S.series && S.series.started !== before) wiz.sid = S.series.started;
 };
@@ -1202,6 +1251,7 @@ function galSources() {                                 // alle Quellen aller Ab
     I.results.forEach(x => add(x.id, 'Ergebnisse', '', x.groups));
     I.sessions.forEach(x => add(x.id, x.target, galDate(x.night), x.groups, {session: x.name, export: x.export}));
     I.singles.forEach(x => add(x.id, 'Einzelaufnahmen', galDate(x.night), x.groups));
+    if (r.darks || I.sessions.length) add('darks', 'Darkverwaltung', '', [{key: 'sets', label: 'Sätze und Bedarf', count: r.darks, tip: 'Alle Darks nach ISO, Zeit und Temperatur – und welche Sitzung noch welche braucht'}]);
     I.library.forEach(x => add(x.id, x.name, '', x.groups));
   }
   return out;
@@ -1221,7 +1271,11 @@ async function loadGallery(keep) {
   await Promise.all([loadGalItems(), loadGalSummary()]);
 }
 async function loadGalItems() {
+  const dk = GAL.source === 'darks';                      // Darkverwaltung statt Bilderraster
   GAL.items = [];
+  for (const id of ['#galBar', '#galGrid', '#galInfo']) $(id).hidden = dk;
+  $('#galDarks').hidden = !dk;
+  if (dk) return loadDarks();
   if (GAL.source) {
     try {
       const j = await (await fetch(`/api/gallery/items?root=${enc(GAL.root)}&source=${enc(GAL.source)}&group=${enc(GAL.group)}`, {cache: 'no-store'})).json();
@@ -1250,7 +1304,7 @@ function renderGalNav() {
     let h = '';
     if (x.root !== lastRoot) { h += `<div class="root">${esc(x.rootLabel)}</div>`; lastRoot = x.root; }
     h += `<div class="src">${esc(x.title)} <small>${esc(x.sub)}</small>${x.export ? ' <span class="tag2" title="PixInsight-Ordner vorhanden">PI</span>' : ''}</div>`;
-    return h + x.groups.map(g => `<div class="grp${x.root === GAL.root && x.id === GAL.source && g.key === GAL.group ? ' on' : ''}" data-r="${esc(x.root)}" data-s="${esc(x.id)}" data-g="${esc(g.key)}" title="${g.files} Dateien · ${fmtSize(g.size)}"><span>${esc(g.label)}</span><small>${g.count}</small></div>`).join('');
+    return h + x.groups.map(g => `<div class="grp${x.root === GAL.root && x.id === GAL.source && g.key === GAL.group ? ' on' : ''}" data-r="${esc(x.root)}" data-s="${esc(x.id)}" data-g="${esc(g.key)}" title="${esc(g.tip || `${g.files} Dateien · ${fmtSize(g.size)}`)}"><span>${esc(g.label)}</span><small>${g.count}</small></div>`).join('');
   }).join('') || '<span class="hint">Noch keine Bilder.</span>';
 }
 $('#galNav').addEventListener('click', e => {
@@ -1422,12 +1476,14 @@ function renderGalBar() {
 const galCount = (n, t) => `${n} ${GAL.info.frame_types[t]}${n === 1 || t === 'bias' ? '' : 's'}`;
 const galCounts = counts => Object.entries(counts || {}).map(([t, n]) => galCount(n, t)).join(', ');
 function galMissing(tool) {                             // was beim Stapeln fehlt – Sätze für die Rückfrage
-  const c = GAL.summary.calib, card = GAL.summary.on_card || {}, out = [];
+  const c = GAL.summary.calib, card = GAL.summary.on_card || {}, dk = GAL.summary.dark, out = [];
   // Reste auf der Karte stören nur, wenn auf dem Mac weniger liegt (Lights: immer)
   const open = Object.fromEntries(Object.entries(card).filter(([t, n]) => t === 'light' || n > c[t].n));
   if (galCounts(open)) out.push(`Noch auf der Karte der Kamera: <b>${galCounts(open)}</b>.`);
+  const noDarks = dk && !dk.fits;                         // zu kalt, zu warm oder gar keine: Satz vom Server
+  if (noDarks && dk.needed && !open.dark) out.push(esc(dk.text));
   for (const [t, why] of [['dark', 'Hotpixel und senkrechte Streifen bleiben im Bild'], ['flat', 'Staubflecken und dunkle Ecken bleiben im Bild']]) {
-    if (c[t].n || card[t] || (c[t].master && tool === 'siril')) continue;
+    if (c[t].n || card[t] || (t === 'dark' && noDarks) || (c[t].master && tool === 'siril')) continue;
     const name = GAL.info.frame_types[t] + 's';
     out.push(c[t].master ? `<b>${name}</b> gibt es nur als Master in der Bibliothek, den nimmt WBPP nicht – ${why}.`
       : `<b>Keine passenden ${name}</b> – ${why}.`);
@@ -1435,6 +1491,7 @@ function galMissing(tool) {                             // was beim Stapeln fehl
   return out;
 }
 const galFetchBtn = busy => `<button class="btn primary" data-a="fetch"${busy ? ' disabled' : ''} title="Über die verbundene Kamera (Kabel oder WLAN) laden und in die Ordner der Sitzung einsortieren. Auf der Karte ändert sich nichts.">Von der Kamera laden</button>`;
+const galNeedBtn = (session, busy) => `<button class="btn primary" data-a="need" data-session="${esc(session)}"${busy ? ' disabled' : ''} title="Geführte Aufnahme: Das Studio stellt ISO und Zeit der Lights ein und prüft die Temperatur">Darks aufnehmen …</button>`;
 const galJobRunning = () => !!(S && S.gallery_job && S.gallery_job.active);
 function renderGalFlow() {
   const box = $('#galFlow'), sm = GAL.summary;
@@ -1470,6 +1527,7 @@ function renderGalFlow() {
   const onCard = galCounts(sm.on_card), lost = galCounts(sm.not_found), own = GAL.root === 'studio';   // nachladen geht nur in die Ablage dieses Studios
   if (GAL.ask !== sm.session || busy) GAL.ask = null;
   const ask = GAL.ask ? galMissing(tool) : [];
+  const dk = sm.dark, needDarks = !!(dk && dk.needed && !dk.fits && !(sm.on_card || {}).dark);
   const tools = galTools(), local = tools.filter(t => t !== 'rechner');
   box.innerHTML =
     `<div class="ftools"><span class="lbl">Nachbearbeiten mit</span>`
@@ -1483,6 +1541,8 @@ function renderGalFlow() {
     + (skipped.length ? `<div class="hint">nicht passend, bleiben draußen: ${skipped.join(', ')}</div>` : '') + '</div>'
     + (onCard ? `<div class="fask"><div><span class="warn">⚠︎ Noch auf der Karte der Kamera:</span> <b>${onCard}</b> (RAW). Beim Stapeln fehlen sie.</div>`
         + (own ? `<div class="row">${galFetchBtn(busy)}</div>` : '<div class="hint">Laden geht in dem Studio, das die Sitzung aufgenommen hat.</div>') + '</div>' : '')
+    + (needDarks ? `<div class="fask"><div><span class="warn">⚠︎</span> ${esc(dk.text)}</div><div class="row">${own ? galNeedBtn(sm.session, busy) : ''}<button class="btn" data-a="darks">Darkverwaltung</button></div></div>`
+        : dk && dk.fits ? `<div class="hint"><span class="ok">✓</span> ${esc(dk.text)}</div>` : '')
     + (lost ? `<div class="hint">Nicht auf der Karte gefunden: ${lost} (gelöscht oder andere Karte).${own && !onCard ? ` <button class="x" data-a="fetch"${busy ? ' disabled' : ''}>Nochmal suchen</button>` : ''}</div>` : '')
     + (sm.hints.length ? `<ul>${sm.hints.map(h => `<li>${esc(h)}</li>`).join('')}</ul>` : '') + check
     + `<div class="row"><button class="btn${ck ? '' : ' primary'}" data-a="check"${busy ? ' disabled' : ''}>${ck ? 'Neu prüfen' : 'Lights prüfen'}</button>`
@@ -1498,7 +1558,7 @@ function renderGalFlow() {
       : tool === 'siril' ? `Siril kalibriert mit ${calText}, debayert, richtet aus und stapelt ${sm.lights_raw} RAW-Lights (≈ ${est} min). Die Zwischenbilder werden danach gelöscht.`
       : 'Ohne PixInsight oder Siril: die Ordner für WBPP oder das Siril-Skript anlegen und dort von Hand starten.'}</div>`
     + (ask.length ? `<div class="fask"><div class="warn">⚠︎ So stapeln?</div>${ask.map(x => `<div>${x}</div>`).join('')}<div class="row">`
-        + (onCard && own ? galFetchBtn(busy) : '') + '<button class="btn" data-a="stackyes">Trotzdem stapeln</button><button class="btn" data-a="stackno">Abbrechen</button></div></div>' : '')
+        + (onCard && own ? galFetchBtn(busy) : '') + (needDarks && own ? galNeedBtn(sm.session, busy) : '') + '<button class="btn" data-a="stackyes">Trotzdem stapeln</button><button class="btn" data-a="stackno">Abbrechen</button></div></div>' : '')
     + `<div class="row">${tool ? `<button class="btn primary" data-a="stack"${canStack && sm.lights_raw && !busy && !ask.length ? '' : ' disabled'}>${ACT(tool)} stapeln</button>` : ''}`
     + `<button class="btn" data-a="pi" title="Nur die Ordner für WBPP anlegen: Light/Dark/Flat/Bias als Verknüpfungen, Listen, bilder.csv – zum Starten in PixInsight von Hand">Ordner für WBPP</button>`
     + `<button class="btn" data-a="script" title="Arbeitsordner mit Skript, zum Ausführen in Siril selbst">Siril-Skript</button></div></div>`
@@ -1527,6 +1587,8 @@ $('#galFlow').addEventListener('click', async e => {
   }
   else if (a === 'fetch') { GAL.ask = null; renderGalFlow(); if (await apiJson('/api/gallery/fetch', {session: sm.session})) GAL.jobSeen = null; }
   else if (a === 'stack' && galMissing(galTool()).length) { GAL.ask = sm.session; renderGalFlow(); }    // erst fragen
+  else if (a === 'need') wizFor(sm.dark.need, sm.session);
+  else if (a === 'darks') galGo('darks', 'sets');
   else if (a === 'stackno') { GAL.ask = null; renderGalFlow(); }
   else if (a === 'stack' || a === 'stackyes') { GAL.ask = null; renderGalFlow(); if (await apiJson('/api/gallery/stack', {session: sm.session, tool: galTool()})) GAL.jobSeen = null; }
   else if (a === 'pi') {
@@ -1547,6 +1609,68 @@ $('#galFlow').addEventListener('click', async e => {
     const t = GAL.info.tools.find(x => x.id === galTool()) || GAL.info.tools.find(x => ['pixinsight', 'siril'].includes(x.id));
     if (t) apiJson('/api/gallery/open', {rels: [b.dataset.rel], tool: t.id}).then(j => j && toast(`→ ${t.name}`));
     else apiJson('/api/gallery/open', {rels: [b.dataset.rel], reveal: true});
+  }
+});
+function galGo(source, group) {                          // zu einer anderen Quelle derselben Ablage springen
+  GAL.source = source; GAL.group = group; GAL.sel.clear(); GAL.focus = null; GAL.panel = null;
+  renderGalNav(); loadGalItems(); loadGalSummary();
+}
+
+// ---------- Darkverwaltung (darks.py): alle Sätze, und was jede Sitzung braucht
+async function loadDarks() {
+  const root = GAL.root;
+  let d;
+  try { d = await (await fetch(`/api/darks?root=${enc(root)}`, {cache: 'no-store'})).json(); } catch (e) { return; }
+  if (d.error) return toast(d.error);
+  if (GAL.source === 'darks' && GAL.root === root) { GAL.darks = d; renderDarks(); }
+}
+const dkRange = s => s.tmin !== null && s.tmax - s.tmin >= 1 ? ` <span class="hint">(${Math.round(s.tmin)}–${Math.round(s.tmax)})</span>` : '';
+const dkTarget = s => s ? s.replace(/^\d{4}-\d{2}-\d{2}_/, '') : 'Bibliothek';
+function renderDarks() {
+  const d = GAL.darks, box = $('#galDarks');
+  if (!d) return;
+  const busy = !!(S && S.master_job && S.master_job.active), miss = d.sets.filter(s => s.master_missing).length;
+  const needs = d.needs.map(n => {
+    const ok = n.fits || !n.needed;
+    return `<tr><td><b>${esc(dkTarget(n.session))}</b><br><span class="hint nw">${esc(galDate(n.session.slice(0, 10)))}<br>${n.lights} Lights</span></td>`
+      + `<td class="nw">ISO ${n.need.iso || '?'} · ${fmtExp(n.need.exposure)}<br>${fmtTemp(n.need.temp)}${dkRange(n.need)}</td>`
+      + `<td><span class="${ok ? 'ok' : 'warn'}">${ok ? '✓' : '⚠︎'}</span> ${esc(n.text)}${n.on_card ? ` <span class="warn">${n.on_card} Darks liegen noch auf der Karte.</span>` : ''}</td>`
+      + `<td><div class="row">${n.on_card && d.own ? `<button class="btn primary" data-a="session" data-s="${esc(n.session)}">Zum Nachladen</button>` : ''}`
+      + `${!ok && d.own && !n.on_card ? `<button class="btn primary" data-a="need" data-s="${esc(n.session)}">Darks aufnehmen …</button>` : ''}</div></td></tr>`;
+  }).join('');
+  const sets = d.sets.map(s => `<tr><td>${s.iso || '?'}</td><td>${fmtExp(s.exposure)}</td><td>${fmtTemp(s.temp)}${dkRange(s)}</td>`
+    + `<td>${s.n}${s.n < d.good_n ? ` <span class="warn" title="Ab ${d.good_n} Bildern bevorzugt; 20–30 sind gut">wenig</span>` : ''}</td>`
+    + `<td>${esc(dkTarget(s.session))}<br><span class="hint">${esc(galDate((s.date || '').slice(0, 10)))}</span></td>`
+    + `<td>${!s.master_missing ? '<span class="ok">✓</span>' : `<span class="warn">${s.master ? 'veraltet' : 'fehlt'}</span>`}${s.raw ? '' : '<br><span class="hint" title="Die Rohbilder sind nicht mehr da. Live-Stack und Siril nehmen den Master, PixInsight nicht (nur XISF).">nur Master</span>'}</td>`
+    + `<td>${s.used_by.map(x => esc(dkTarget(x))).join(', ') || '<span class="hint">–</span>'}</td>`
+    + `<td><div class="row">${s.master_missing && d.own ? `<button class="btn" data-a="build" data-id="${esc(s.id)}"${busy || S.imaging ? ' disabled' : ''}>Master erstellen</button>` : ''}`
+    + (s.raw ? `<button class="btn" data-a="show" data-s="${esc(s.session)}">Zeigen</button>` : '')
+    + `<button class="btn" data-a="remove" data-id="${esc(s.id)}" title="${s.raw ? 'Rohbilder nach verworfen/ verschieben (zurücklegen geht), Master löschen' : 'Master löschen'}">✕</button></div></td></tr>`).join('');
+  box.innerHTML = '<div class="hint">Darks werden beim Stapeln (PixInsight, Siril, Rechner) automatisch gewählt, wenn ISO, Zeit und Temperatur zu den Lights passen – '
+    + 'egal, in welcher Nacht sie entstanden sind. Der Live-Stack nimmt ebenso den passenden Master.</div>'
+    + `<div class="row"><span class="lbl">Temperatur darf abweichen um</span><select id="dkTol">${[...new Set([3, 5, 8, 10, d.tol])].sort((a, b) => a - b).map(t => `<option value="${t}"${t === d.tol ? ' selected' : ''}>±${t} °C</option>`).join('')}</select>`
+    + `<span class="spacer" style="flex:1"></span>${miss > 1 && d.own ? `<button class="btn" data-a="build"${busy || S.imaging ? ' disabled' : ''}>Alle ${miss} fehlenden Masters erstellen</button>` : ''}`
+    + (d.own ? '<button class="btn" data-a="free">Andere Darks aufnehmen …</button>' : '') + '</div>'
+    + `<h3>Was die Sitzungen brauchen</h3>${needs ? `<table class="mini"><tr><th>Sitzung</th><th>Lights</th><th>Darks</th><th></th></tr>${needs}</table>` : '<div class="hint">Noch keine Sitzung mit RAW-Lights.</div>'}`
+    + `<h3>Vorhandene Sätze</h3>${sets ? `<table class="mini"><tr><th>ISO</th><th>Zeit</th><th>Temp.</th><th>Bilder</th><th>Aus</th><th>Master</th><th>Verwendet für</th><th></th></tr>${sets}</table>` : '<div class="hint">Noch keine Darks.</div>'}`;
+}
+$('#galDarks').addEventListener('change', async e => {
+  if (e.target.id === 'dkTol' && await apiJson('/api/darks/tol', {tol: +e.target.value})) loadDarks();
+});
+$('#galDarks').addEventListener('click', async e => {
+  const b = e.target.closest('button[data-a]');
+  if (!b || b.disabled) return;
+  const a = b.dataset.a, d = GAL.darks;
+  if (a === 'need') { const n = d.needs.find(x => x.session === b.dataset.s); wizFor(n.need, n.session); }
+  else if (a === 'free') wizFor(null);
+  else if (a === 'session') galGo('s:' + b.dataset.s, (galSources().find(x => x.root === GAL.root && x.session === b.dataset.s) || {groups: [{key: 'lights'}]}).groups[0].key);
+  else if (a === 'show') galGo('s:' + b.dataset.s, 'darks');
+  else if (a === 'build') { const j = await apiJson('/api/darks/build', {id: b.dataset.id || null}); if (j) toast(`${j.count} Master-Dark${j.count === 1 ? ' wird' : 's werden'} erstellt`, 'info'); }
+  else if (a === 'remove') {
+    const s = d.sets.find(x => x.id === b.dataset.id);
+    if (confirm(s.raw ? `${s.raw} Darks (${s.label}) aus der Verwaltung nehmen?\nDie Rohbilder kommen nach „verworfen“ (zurücklegen geht), der Master wird gelöscht.`
+                      : `Master ${s.label} löschen? Seine Rohbilder gibt es nicht mehr.`)
+        && await apiJson('/api/darks/remove', {id: s.id})) loadGallery(true);
   }
 });
 async function galFinish(rel, tool) {

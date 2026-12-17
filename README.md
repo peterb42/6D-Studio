@@ -8,6 +8,8 @@ gebaut für Nachtaufnahmen des Sternenhimmels:
 - **Live-Stack** mit Dark-Optimierung, Ausrichtung auch bei Bildfelddrehung und **Bildanalyse** mit Empfehlungen
 - **Kalibrier-Bibliothek** (Bias, Darks, Flats, Dark-Flats) mit geführter Aufnahme und automatischer Auswahl
   passender Masters
+- **Darkverwaltung:** Darks aller Nächte, zum Stapeln automatisch nach ISO, Zeit und Temperatur gewählt; fehlende
+  nimmt das Studio geführt auf
 - **Bildverwaltung** für Sitzungen, Einzelaufnahmen und Live-Stacks: ansehen, aussortieren, übernehmen, in
   installierten Programmen öffnen; **stapeln und fertig entwickeln mit PixInsight (WBPP) oder Siril** auf Knopfdruck –
   auch auf einem **zweiten Rechner** (Linux-PC mit Grafikkarte, im Heimnetz oder über Tailscale), dort mit
@@ -40,7 +42,8 @@ Befehle: `6d-fernsteuerung` ohne Argument (siehe [Kommandozeile](#kommandozeile)
 
 **Typische Nacht:** Livebild an → Stern anklicken, Doppelklick (Lupe 10×), scharfstellen → Objektiv auf MF →
 Live-Stack starten → Light-Serie starten → zwischendurch auf „Live-Stack“ schauen, Bildanalyse lesen → direkt
-danach Darks über „Geführt aufnehmen …“ (gleiche Temperatur) → vor dem Abbauen Flats (Fokus und Blende nicht
+danach Darks über „Geführt aufnehmen …“ (gleiche Temperatur; entfällt, wenn die
+[Darkverwaltung](#darkverwaltung) schon passende hat) → vor dem Abbauen Flats (Fokus und Blende nicht
 anfassen) → Bias gern später zu Hause → am nächsten Tag in **Bilder** aussortieren, stapeln und fertig entwickeln
 – auf dem Mac mit PixInsight oder Siril, oder mit PixInsight auf dem [Rechner](docs/rechner.md#was-wo-läuft). Ausführlich: [docs/stacking-und-kalibrierung.md](docs/stacking-und-kalibrierung.md),
 [docs/nachbearbeitung.md](docs/nachbearbeitung.md).
@@ -206,8 +209,9 @@ passt (Dark-Flats: zu den letzten Flats), **✕** löscht einen Master.
 
 **Automatische Auswahl** (Live-Stack „Automatisch“), Kamera und Bildgröße müssen passen:
 - **Bias:** gleiche ISO, der neueste.
-- **Dark:** gleiche ISO; zuerst gleiche Zeit (±5 %), dann nächste Temperatur, dann der neueste. Mit
-  Dark-Optimierung auch Darks mit der 0,5- bis 4-fachen Zeit.
+- **Dark:** gleiche ISO und Zeit (±5 %), höchstens 5 °C neben dem Light (einstellbar, siehe
+  [Darkverwaltung](#darkverwaltung)); davon die nächste Temperatur, dann der neueste. Mit Dark-Optimierung auch
+  andere Temperaturen und die 0,5- bis 4-fache Zeit – der Faktor k gleicht es aus.
 - **Flat:** gleiche Optik – Blende, Brennweite und Objektiv aus dem EXIF müssen passen, soweit bekannt (manuelle
   Objektive melden keine Blende); dann der neueste. ISO und Zeit sind egal.
 - **Dark-Flat** (für den Master-Flat): ISO der Flats, Zeit ±25 %.
@@ -241,6 +245,33 @@ kopiert). Gruppiert wird nach ISO und Zeit (Flats nur nach ISO), je Gruppe ab 3 
 vorher der Master-Dark-Flat, wenn die Sitzung Dark-Flats enthält. Derselbe Ordner noch einmal ersetzt den alten
 Master.
 
+### Darkverwaltung
+
+**Bilder → Darkverwaltung → Sätze und Bedarf.** Ein *Satz* sind Darks einer Sitzung mit gleicher ISO, Zeit und
+ähnlicher Sensortemperatur, dazu ihr Master. Zum Stapeln (PixInsight, Siril, Rechner) und für den Live-Stack wählt das
+Studio den passenden Satz selbst – egal, aus welcher Nacht.
+
+- **Was die Sitzungen brauchen:** je Sitzung ISO, Zeit und mittlere Temperatur der Lights, und welche Darks sie
+  bekommt. Passt keiner, steht dort, was am nächsten liegt, und **Darks aufnehmen …**.
+- **Vorhandene Sätze:** ISO, Zeit, Temperatur (mit Spanne), Anzahl, Herkunft, Master, verwendet für.
+  **Master erstellen** baut fehlende oder veraltete Masters, **Zeigen** öffnet die Bilder, **✕** nimmt den Satz heraus
+  (Rohbilder nach `verworfen/`, zurücklegen geht; der Master wird gelöscht).
+- **Temperatur darf abweichen um** ±3 bis ±10 °C, Vorgabe ±5.
+
+**Passend** heißt: gleiche Kamera und ISO, gleiche Zeit (±5 %), Temperatur innerhalb der Abweichung. Unter mehreren
+gewinnt, in dieser Reihenfolge: Rohbilder vorhanden, ab 10 Bilder, nähere Temperatur, eigene Sitzung, neuere Darks.
+Passt keiner, nimmt das Studio notfalls die Darks der Sitzung selbst, warnt aber; Darks anderer Nächte mit falscher
+Temperatur nimmt es nie. Lights unter 1 s brauchen keine Darks.
+
+**Darks aufnehmen …** öffnet die geführte Aufnahme mit den Werten der Lights: Das Studio stellt ISO und Zeit ein
+(Modus B, bis 30 s auch M), misst bei jedem Dark die Sensortemperatur und sagt, ob sie passt oder der Sensor noch zu
+kalt oder zu warm ist. Danach baut es den Master, und der Satz steht in der Verwaltung (Sitzung `<Nacht>_Darks`).
+
+**Von selbst dazu kommen** auch alle anderen Darks mit RAW auf dem Mac: aus Serien, von der Karte nachgeladen oder
+von Hand in `darks/` kopiert.
+Die Rohbilder bleiben in ihrem Sitzungsordner – beim Löschen alter Sitzungen also `darks/` behalten. Ist nur noch der
+Master da, nutzen ihn Live-Stack und Siril, PixInsight nicht.
+
 ### Bildverwaltung
 
 **Anzeige: Bilder** (<kbd>B</kbd>). Links die Quellen, und zwar immer für die Kamera- **und** die
@@ -249,7 +280,7 @@ Simulator-Ablage (die des laufenden Studios zuerst):
 - **Sitzungen** mit Lights, Darks, Bias, Flats, Dark-Flats, Live-Stack, Siril- und PixInsight-Ergebnissen und
   Aussortierten;
 - **Einzelaufnahmen** aus dem normalen Kamerabetrieb (Auslösen, Bulb), je Nacht;
-- die **Kalibrier-Bibliothek**.
+- die [**Darkverwaltung**](#darkverwaltung) und die **Kalibrier-Bibliothek**.
 
 Rechts die Bilder als Vorschau – auch FITS und XISF (z. B. die Masters von WBPP). RAW und JPEG gleichen Namens
 sind ein Eintrag, ebenso FITS und PNG eines Live-Stacks. Klick wählt aus (Shift: Bereich, „Alle“), Doppelklick zeigt groß. Darunter stehen die Aufnahmedaten:
@@ -260,14 +291,15 @@ Zeit, ISO, Belichtung, Sensortemperatur, Brennweite, Blende, Objektiv, Dateien.
 Wahl merkt sich der Browser).
 
 1. **Prüfen**
-   - Zeigt, wie viele Lights es gibt, welche Kalibrierbilder passen und was fehlt.
+   - Zeigt, wie viele Lights es gibt, welche Kalibrierbilder passen und was fehlt – auch, aus welcher Sitzung die
+     Darks kommen. Fehlen passende: **Darks aufnehmen …**.
    - Liegen RAWs der Sitzung nur auf der Speicherkarte (Serie mit „Auf den Mac: nichts“ oder „nur JPEG“), steht
      hier eine Warnung. **Von der Kamera laden** holt sie über Kabel oder WLAN und sortiert sie ein; auf der Karte
      ändert sich nichts. Was dort fehlt, merkt sich das Studio (**Nochmal suchen**, z. B. nach dem Kartenwechsel).
    - **Lights prüfen** (~0,5 s je Light) findet Lights mit anderem Bildausschnitt, Wolken, unscharfen Sternen oder
      hellem Himmel. **N aussortieren** legt sie nach `verworfen/`.
 2. **Stapeln** – läuft im Hintergrund, mit Schritt und Fortschritt; danach löscht das Studio die Zwischenbilder.
-   Fehlen Darks oder Flats oder liegen sie noch auf der Karte, fragt es vorher nach.
+   Fehlen passende Darks oder Flats oder liegen sie noch auf der Karte, fragt es vorher nach.
    - **Mit PixInsight stapeln:** WBPP ohne Oberfläche – kalibrieren, debayern, bewerten und gewichten,
      ausrichten, lokal normalisieren, stapeln, Ränder beschneiden. Ergebnis `pixinsight/wbpp_<n>x<Zeit>s.xisf`.
      Etwa 10 s je Light auf einem M1; bei 12 Lights 7,8 GB Zwischenbilder.
@@ -305,11 +337,12 @@ den Fortschritt meldet ein Ereignisskript (`studio/pixinsight/`). Die Einstellun
 dabei nicht, sondern die Voreinstellungen von WBPP; die Astrometrie ist aus (sie bräuchte die Gaia-Datenbank).
 
 Mit gehen nur passende Kalibrierbilder, der Rest wird in `LIESMICH.txt` genannt:
-- Bias und Darks mit der ISO der Lights, Darks auch mit ihrer Zeit;
+- Darks nach ISO, Zeit und Temperatur, aus allen Sitzungen ([Darkverwaltung](#darkverwaltung));
+- Bias mit der ISO der Lights;
 - Flats mit gleicher Optik;
 - Dark-Flats passend zu den Flats.
 
-Fehlt ein Typ, nimmt der Export die Rohbilder des passenden Masters aus der Bibliothek, auch aus einer anderen
+Fehlen Bias oder Flats, nimmt der Export die Rohbilder des passenden Masters aus der Bibliothek, auch aus einer anderen
 Sitzung. Masters selbst nimmt WBPP nur als XISF, unsere sind FITS.
 
 **Für Siril:** `<Sitzung>/siril/` mit `lights/ darks/ flats/ biases/ darkflats/` (nur die passenden RAWs,
@@ -374,7 +407,7 @@ Alle Ereignisse (Verbindung, Aufnahmen, Downloads, Live-Stack, Masters, Fehler) 
 | `…/Astro/<Nacht>_<Objekt>/verworfen/` | aussortierte Bilder, je Ordner |
 | `…/Astro/<Nacht>_<Objekt>/pixinsight/` | `Rohbilder/` für WBPP (Verknüpfungen, Listen, `bilder.csv`), `wbpp/` (Masters, Protokolle), Ergebnisse `wbpp_*.xisf` |
 | `…/Astro/<Nacht>_<Objekt>/siril/` | Siril-Arbeitsordner mit Skript und Ergebnissen |
-| `…/Astro/Bibliothek/` | Masters: Bias, Darks, Flats, Dark-Flats (FITS) |
+| `…/Astro/Bibliothek/` | Masters: Bias, Darks, Flats, Dark-Flats (FITS); `einstellungen.json`: erlaubte Temperaturabweichung der Darks |
 | `…/Simulator/` | Fotos des Simulators |
 | `~/.gphoto/6d-proxy.log` | Protokoll des Studios |
 | `~/.gphoto/6d-verbindung`, `~/.gphoto/6d-wlan-ip` | Verbindungsart (`usb` oder `wlan`) und Kamera-IP – Studio und `6d-fernsteuerung` |
@@ -404,6 +437,12 @@ Alle Ereignisse (Verbindung, Aufnahmen, Downloads, Live-Stack, Masters, Fehler) 
 ## Änderungen
 
 **17.12.2026**
+- **Darkverwaltung:** Darks aller Nächte als Sätze nach ISO, Zeit und Sensortemperatur. Stapeln mit PixInsight, Siril
+  und Rechner sowie der Live-Stack nehmen den passenden Satz von selbst; die erlaubte Abweichung ist einstellbar. Fehlt
+  einer, nimmt ihn die geführte Aufnahme mit ISO und Zeit der Lights auf und prüft die Temperatur. Vorher zählten nur
+  ISO und Zeit, und Darks anderer Nächte nur, wenn es einen Master davon gab.
+- Geladene Dark-Serien (ab 3 RAWs) bekommen ihren Master von selbst. Kommen Darks dazu, ist er „veraltet“ und lässt
+  sich neu erstellen.
 - **Kalibrierbilder von der Karte nachladen:** Darks, Bias und Flats bleiben normalerweise auf der Speicherkarte –
   beim Stapeln fehlten sie dann stillschweigend (Streifen, Staubflecken). Jetzt warnt die Bildverwaltung, fragt vor dem
   Stapeln ohne Darks oder Flats nach und holt die RAWs mit **Von der Kamera laden**. Zugeordnet wird nach Name und
@@ -530,6 +569,7 @@ Alle Ereignisse (Verbindung, Aufnahmen, Downloads, Live-Stack, Masters, Fehler) 
 | `studio/rechner.py` | Anbindung an 6D Rechner: Einstellungen, Dateien abgleichen, Aufträge, Vorab-Hochladen |
 | `studio/ptpusb.py` | USB-Kabel: libusb über ctypes, PTP-Container auf den Bulk-Endpunkten, Brücke zu PTP/IP |
 | `rechner/6d-rechner.py`, `rechner/6d-rechner.service` | 6D Rechner: Dienst für PixInsight auf einem zweiten Rechner, systemd-Datei |
+| `studio/darks.py` | Darkverwaltung: Sätze aus Rohbildern und Masters bilden, Bedarf der Lights, Auswahl nach ISO, Zeit und Temperatur |
 | `studio/calib.py` | Kalibrier-Bibliothek: Master-Bias, -Darks, -Flats, -Dark-Flats als FITS, automatische Auswahl (auch nach Optik), Master aus RAWs (κσ-Clipping) |
 | `studio/imaging.py` | RAW (rawpy), JPEG, FITS, XISF (lesen), PNG; EXIF inkl. Sensortemperatur der 6D |
 | `bin/6d-fernsteuerung` | Kommandozeilen-Werkzeug (zsh) – startet/stoppt das Studio, gphoto2-Befehle |
@@ -538,7 +578,7 @@ Alle Ereignisse (Verbindung, Aufnahmen, Downloads, Live-Stack, Masters, Fehler) 
 | `tools/ptp-caps.py` | Unterstützte Befehle und Eigenschaften auslesen (über das laufende Studio) |
 | `tools/ptp-probe.py` | Einzelne PTP-Befehle über das Studio schicken |
 | `tools/legacy/` | Erster Vermittler, ersetzt durch `6d-studio` |
-| `tests/` | Tests ohne Kamera, auch Studio ↔ Simulator (`.venv/bin/python -m unittest discover -s tests`, ~2 min) |
+| `tests/` | Tests ohne Kamera, auch Studio ↔ Simulator (`.venv/bin/python -m unittest discover -s tests`, ~3,5 min) |
 | `docs/canon-6d-ptpip.md` | **Alles, was wir über das Protokoll der 6D herausgefunden haben** |
 | `docs/stacking-und-kalibrierung.md` | Serien, Namenskonvention, Ablauf einer Nacht, Live-Stack, Bildanalyse, Bibliothek |
 | `docs/rechner.md` | Rechner: was wo läuft (Mac / talos), Einrichtung (Ubuntu, NVIDIA, PixInsight, Lizenz, systemd, Tailscale), Aktualisieren, Grafikkarte (MLDenoise), Datenmengen, Schnittstelle, Messwerte |

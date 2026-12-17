@@ -117,6 +117,8 @@ Simulator-Studio zu sehen.
 - **Sitzungen** `Astro/<Nacht>_<Objekt>/` mit Lights, Darks, Bias, Flats, Dark-Flats, Live-Stack,
   Siril-Ergebnissen, PixInsight-Ergebnissen und Aussortierten.
 - **Einzelaufnahmen** (Auslösen, Bulb) aus dem Fotoordner, je Nacht.
+- **Darkverwaltung** – Darks aller Sitzungen und was jede Sitzung braucht: siehe
+  [stacking-und-kalibrierung.md](stacking-und-kalibrierung.md#darkverwaltung).
 - **Kalibrier-Bibliothek** (Masters als FITS).
 
 RAW und JPEG gleichen Namens sind ein Eintrag, ebenso FITS und PNG eines Live-Stacks.
@@ -131,6 +133,8 @@ mit Grafikkarte: siehe [rechner.md](rechner.md).
 1. **Prüfen**
    - Anzeige: wie viele Lights; welche Kalibrierbilder passen (Darks, Bias, Flats, Dark-Flats; nicht passende
      werden genannt); Hinweise auf Fehlendes (z. B. „Keine Flats – Vignettierung bleibt“).
+   - Darks: aus welcher Sitzung sie kommen und wie gut die Temperatur passt. Passt keiner, führt **Darks aufnehmen …**
+     zur geführten Aufnahme mit ISO, Zeit und Temperatur der Lights.
    - Warnung, wenn RAWs der Sitzung nur auf der Speicherkarte liegen, mit **Von der Kamera laden** – siehe
      [Bilder von der Karte nachladen](#bilder-von-der-karte-nachladen).
    - **Lights prüfen** (etwa 0,5 s je Light) arbeitet wie der Live-Stack: Sterne finden, jedes Light einem
@@ -213,7 +217,7 @@ Bild heißen soll und wie es auf der Karte heißt. **Von der Kamera laden** (Sch
 - **Dauer:** am Kabel 919 MB in 53 s (45 RAWs und JPEGs, mit gphoto2 über das Studio gemessen), über den Hotspot
   ~20 s je RAW.
 
-**Rückfrage vor dem Stapeln:** Fehlen passende Darks oder Flats ganz, liegt mehr davon auf der Karte als auf dem Mac
+**Rückfrage vor dem Stapeln:** Fehlen passende Darks oder Flats (auch: die eigenen Darks sind zu kalt oder zu warm), liegt mehr davon auf der Karte als auf dem Mac
 oder liegen dort noch Lights, fragt Schritt 2 nach: laden, trotzdem stapeln oder abbrechen. Bei PixInsight und Rechner zählt ein Master aus der
 Bibliothek nicht, denn WBPP nimmt unsere FITS-Masters nicht. Fehlende Bias allein lösen keine Rückfrage aus: Darks
 enthalten den Offset schon.
@@ -255,14 +259,16 @@ pixinsight/
 - Der Typ steht als **letztes Wort** im Namen. So erkennt WBPP ihn sicher, auch bei „DARKFLAT“ oder einem Objekt
   „Flats“ (die Tests prüfen jeden Namen mit der WBPP-Regel, nach Python übertragen).
 - **Nur passende Kalibrierbilder:**
-  - Bias und Darks mit der ISO der Lights, Darks auch mit ihrer Zeit (±10 %);
+  - Darks nach ISO, Zeit (±5 %) und Temperatur, aus allen Sitzungen
+    ([Darkverwaltung](stacking-und-kalibrierung.md#darkverwaltung));
+  - Bias mit der ISO der Lights;
   - Flats mit gleicher Optik;
   - Dark-Flats mit ISO und Zeit der Flats (±25 %).
 
   Der Rest wird weggelassen und in `LIESMICH.txt` genannt. In der Beispielsitzung bleiben so 10 Bias mit ISO 3200
   draußen, die sonst einen falschen Master-Bias ergäben.
-- **Fehlt ein Kalibriertyp** in der Sitzung, nimmt der Export die Rohbilder, aus denen der passende Master der
-  Bibliothek entstanden ist (über `SOURCE`/`FIRSTIMG` im FITS-Kopf). So nutzt auch WBPP die Dark-Bibliothek.
+- **Fehlen Bias oder Flats** in der Sitzung, nimmt der Export die Rohbilder, aus denen der passende Master der
+  Bibliothek entstanden ist (über `SOURCE`/`FIRSTIMG` im FITS-Kopf).
 - Ein neuer Export ersetzt `Rohbilder/` und `LIESMICH.txt`; Ergebnisse und `wbpp/` bleiben. Einen Ordner
   gleichen Namens, der nicht von 6D Studio stammt, rührt er nicht an.
 
@@ -284,6 +290,7 @@ Ergebnisse und Masters), bei den Lights „CFA images“ an, **Run**.
 ### Geprüft und offen
 
 - **Geprüft mit Siril 1.4.5:**
+  - Simulierte Lights, gestapelt mit Darks aus einer anderen Sitzung (von der Darkverwaltung gewählt).
   - Stapeln von 8 echten Lights mit Darks und Bias über das Studio: 21 s; alle 9 Schritte erkannt (Siril meldet
     auf Deutsch, die Schrittmarken im Skript sind sprachunabhängig); 5,1 GB Zwischenbilder gelöscht.
   - Fertig entwickeln eines Siril-Ergebnisses und eines älteren Live-Stacks (dieser wird dabei gedreht), je

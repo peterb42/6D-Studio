@@ -19,13 +19,15 @@ Master bleibt in ADU (ohne Offset); der Live-Stack normiert ihn je Farbkanal auf
 Auswahl (gleiche Kamera und Bildgröße vorausgesetzt):
   * Bias: gleiche ISO, das neueste.
   * Dark: gleiche ISO. Zuerst gleiche Belichtungszeit (±5 %), dann die nächste Temperatur, dann das neueste.
-    Mit Dark-Optimierung auch andere Zeiten (der Faktor k gleicht aus, 0,5- bis 4-fach) – gleiche Zeit zuerst.
+    Höchstens dark_tol °C (Vorgabe 5) neben dem Light – außer mit Dark-Optimierung: dann gleicht der Faktor k
+    Temperatur und Zeit aus (0,5- bis 4-fach), gleiche Zeit zuerst. Für das Stapeln von Sitzungen: darks.py.
   * Flat zu einem Light: gleiche Optik – Blende, Brennweite und Objektiv müssen passen, soweit beide sie kennen;
     vollständig bekannte Optik zuerst, dann das neueste. ISO und Zeit spielen keine Rolle.
   * Dark-Flat zu Flats: gleiche ISO, Zeit ±25 % (Av schwankt), nächste Temperatur, das neueste.
 """
 import collections
 import datetime
+import json
 import os
 import threading
 import time
@@ -46,6 +48,8 @@ KIND_ORDER = list(KINDS)
 KAPPA = 3.0
 MIN_FRAMES = 3
 LIBRARY_FOLDER = "Bibliothek"
+SETTINGS = "einstellungen.json"
+DARK_TOL = 5.0               # °C, um die Darks neben den Lights liegen dürfen (Vorgabe, einstellbar)
 DARK_MIN_EXPOSURE = 0.8      # kürzere „Darks“ sind Bias (kein Wärmesignal); unter 1 s, weil Bulb-Zeiten schwanken
 FLAT_LEVEL = (0.2, 0.8)      # Helligkeit der Flats (Anteil bis zur Sättigung): darunter/darüber Hinweis
 DARKFLAT_TOL = 0.25          # Zeit der Dark-Flats zu den Flats (Av schwankt um Drittelstufen)
@@ -118,6 +122,24 @@ class Library:
         with self.lock:
             self.seq += 1
 
+    @property
+    def dark_tol(self):
+        """Erlaubte Temperaturabweichung der Darks (°C) – steht in Bibliothek/einstellungen.json."""
+        try:
+            with open(os.path.join(self.root, SETTINGS), encoding="utf-8") as f:
+                return min(20.0, max(1.0, float(json.load(f)["dark_tol"])))
+        except (OSError, ValueError, KeyError, TypeError):
+            return DARK_TOL
+
+    @dark_tol.setter
+    def dark_tol(self, value):
+        os.makedirs(self.root, exist_ok=True)
+        tmp = os.path.join(self.root, "." + SETTINGS + ".teil")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"dark_tol": float(value)}, f)
+        os.replace(tmp, os.path.join(self.root, SETTINGS))
+        self.changed()
+
     def list(self):
         out = []
         with self.lock:
@@ -169,7 +191,7 @@ class Library:
     def best(self, kind, iso=None, exposure=None, temp=None, shape=None, model=None, optimize=False, optics=None):
         """Passender Master – Regeln siehe oben. shape = (Höhe, Breite) der CFA-Daten; optics = Blende, Brennweite,
         Objektiv des Lights (nur für Flats)."""
-        found = []
+        found, tol = [], self.dark_tol
         for e in sorted(self.list(), key=lambda e: e["date"] or "", reverse=True):     # neueste zuerst
             if e["kind"] != kind or (kind != "flat" and e["iso"] != iso):
                 continue
@@ -193,6 +215,8 @@ class Library:
             if cls is None:
                 continue
             dt = abs(e["temp"] - temp) if temp is not None and e["temp"] is not None else 99.0
+            if kind == "dark" and not optimize and tol < dt < 99:
+                continue                                 # zu kalt oder zu warm, und nichts gleicht es aus
             found.append(((cls, round(dt)), e))
         return min(found, key=lambda f: f[0])[1] if found else None
 

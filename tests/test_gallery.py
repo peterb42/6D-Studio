@@ -308,7 +308,7 @@ class TestWeitergeben(unittest.TestCase):
         self.assertEqual(len(rows), 15)
         self.assertEqual((rows[0]["typ"], rows[0]["iso"], rows[0]["blende"]), ("light", "800", "4.0"))
         with open(os.path.join(res["folder"], "LIESMICH.txt"), encoding="utf-8") as f:
-            self.assertIn("1 mit anderer ISO/Zeit/Optik weggelassen", f.read())
+            self.assertIn("1 nicht passende weggelassen", f.read())
         # noch einmal: Rohbilder/ neu, Ergebnisse und wbpp/ bleiben, Ordner früherer Versionen verschwinden
         top = res["folder"]
         keep = [os.path.join(top, "wbpp_3x3.2s.xisf"), os.path.join(top, "wbpp", "master", "masterDark_x.xisf")]
