@@ -1,4 +1,4 @@
-# 6D Rechner als systemd-Dienst des Benutzers (Linux) – Anleitung: docs/rechner.md
+# 6D Rechner als systemd-Dienst des Benutzers (Linux) – Anleitung: docs/handbuch.md, Kapitel 10
 #
 #   mkdir -p ~/.config/systemd/user && cp rechner/6d-rechner.service ~/.config/systemd/user/
 #   systemctl --user daemon-reload && systemctl --user enable --now 6d-rechner

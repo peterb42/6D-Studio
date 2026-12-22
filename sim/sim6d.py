@@ -2,7 +2,7 @@
 """Simulierte Canon EOS 6D – spricht PTP/IP wie die echte Kamera im Modus „Fernsteuerung (EOS Utility)“.
 
 Damit lässt sich 6D Studio ohne Kamera und ohne Hotspot entwickeln und testen. Nachgebildet werden auch
-die Eigenheiten der echten 6D (siehe docs/canon-6d-ptpip.md):
+die Eigenheiten der echten 6D (siehe docs/handbuch.md, Kapitel 16):
   * die Anmeldung dauert ~4 s                                  (--init-delay)
   * nach CloseSession lehnt sie alles ab, nach dem Trennen endet die Fernsteuerung
     (Port zu, bis sie „neu gestartet“ wird)                    (--restart-delay)

@@ -44,4 +44,4 @@ else
 fi
 grep -q '^ptp2_ip=guid=' "$HOME/.gphoto/settings" 2>/dev/null \
   && echo "✔︎ Kopplung (GUID) in ~/.gphoto/settings vorhanden" \
-  || echo "ℹ︎ Noch keine Kopplung – siehe README, Abschnitt „Erstes Koppeln“"
+  || echo "ℹ︎ Noch keine Kopplung – siehe docs/handbuch.md, Abschnitt „Erstes Koppeln“"
