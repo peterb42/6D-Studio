@@ -19,6 +19,7 @@ Aufruf: 6d-studio [kamera-ip | usb]   – ohne Angabe: Verbindungsart aus ~/.gph
 Umgebung: CAM_PORT (15740), GPHOTO_PORT (15740), STUDIO_PORT (8066), OUT (~/Pictures/6D-Tethering),
           CAM_MODE (usb | wlan, statt der Datei), GPHOTO_DIR (~/.gphoto)
 """
+import base64
 import collections
 import json
 import math
@@ -85,6 +86,7 @@ import astro  # noqa: E402
 import calib  # noqa: E402
 import darks  # noqa: E402
 import gallery  # noqa: E402
+import himmel  # noqa: E402
 import imaging  # noqa: E402
 import livestack  # noqa: E402
 import ptpusb  # noqa: E402
@@ -371,8 +373,10 @@ class Studio:
         # Rechner (rechner/6d-rechner.py): Einstellungen, letzter Zustand, Vorab-Hochladen während der Serie
         self.rechner_cfg = rechner.load_config()
         self._rechner_cache = {"t": 0.0, "url": None, "status": None, "error": None}
-        self._rechner_known = {}            # Sitzung auf dem Rechner → {Pfad: {size}} (was schon oben ist)
+        self._rechner_known = {}            # Sitzung auf dem Rechner → {Pfad: {size, mtime}} (was schon oben ist)
         self._rechner_sync_lock = threading.Lock()
+        self._sky_lock = threading.Lock()
+        self._sky_cache = (None, None)          # (Pfad, Zeit), (Raster, Maßstab) des zuletzt angesehenen Stapels
         self.rechner_live = None            # {session, uploaded, total, time, error}
         # Verbindung: WLAN (PTP/IP) oder USB-Kabel (ptpusb.Bridge – sieht für den Rest aus wie PTP/IP)
         self.conn_mode, self.cam_ip = CAM_MODE, CAM_IP
@@ -406,7 +410,7 @@ class Studio:
         """WLAN: PTP/IP-Anmeldung (Befehls- und Ereigniskanal), dann die Session."""
         if guid is None:
             raise CameraLost("Keine WLAN-Kopplung (ptp2_ip-GUID in ~/.gphoto/settings) – zuerst koppeln, "
-                             "siehe README „Erstes Koppeln“")
+                             "siehe docs/handbuch.md „Erstes Koppeln“")
         ip = self.cam_ip
         with self.lock:
             self.status = "Warte auf die Kamera"
@@ -1524,8 +1528,28 @@ class Studio:
                                                                                   detail=name))
             job["check"] = {k: res[k] for k in ("n", "main", "fields", "other_field", "first_other")}
             job["check"]["suggest"] = len(res["suggest"])
+            job["check"]["time"] = res["time"]
             self.log("Lights geprüft: %d im Hauptfeld, %d auffällig" % (res["main"], len(res["suggest"])))
         self._start_job("check", "Lights prüfen", body.get("root"), session, work)
+
+    def gallery_selection(self, root, session):
+        return gallery.selection(self._root(root), session)
+
+    def act_gallery_select(self, body):
+        """Auslese übernehmen: reject = Dateinamen der Lights, die nach verworfen/ sollen; alle anderen geprüften
+        bleiben oder kommen zurück."""
+        names = body.get("reject")
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise CameraError("Auswahl fehlt")
+        if self.gallery_job and self.gallery_job["active"]:        # z. B. Stapeln: dem nicht die Bilder wegziehen
+            raise CameraError("Es läuft noch: %s" % self.gallery_job["label"])
+        try:
+            res = gallery.apply_selection(self._root(body.get("root")), body.get("session"), names)
+        except (ValueError, OSError) as e:
+            raise CameraError(str(e)) from None
+        self.log("Auslese %s: %d Lights bleiben, %d aussortiert, %d zurückgelegt" % (
+            body.get("session"), res["kept"], res["out"], res["back"]))
+        return res
 
     def act_gallery_fetch(self, body):
         """RAWs, die laut serie.csv nur auf der Speicherkarte liegen, über die verbundene Kamera nachladen und
@@ -1670,6 +1694,77 @@ class Studio:
         self._start_job("finish", "Mit %s entwickeln" % name, body.get("root"),
                         parts[1] if len(parts) > 2 and parts[0] == "Astro" else None, work, tool=tool)
 
+    # ---------- Bänder und Gradient entfernen (himmel.py)
+    def _sky_tiles(self, out, rel):
+        """Raster des Stapels (himmel.load_tiles). Das letzte bleibt im Speicher: Die Vorschau rechnet jedes Mal neu."""
+        problem = imaging.missing()
+        if problem:
+            raise CameraError("Geht nicht: " + problem)
+        path = gallery.sky_source(out, rel)
+        key = (path, os.path.getmtime(path))
+        with self._sky_lock:
+            if self._sky_cache[0] != key:
+                self._sky_cache = (key, himmel.load_tiles(path))
+            return self._sky_cache[1]
+
+    def gallery_sky(self, root, rel):
+        """Alles für die Ansicht „Bänder und Gradient entfernen“: Bild, Vorschläge, zuletzt benutzte Einstellungen."""
+        out = self._root(root)
+        b, sc, fine, _ = self._sky_tiles(out, rel)
+        suggested, saved, focal = himmel.suggest(b, sc), gallery.sky_settings(out, rel), gallery.sky_focal(out, rel)
+        wide = bool(focal and focal < gallery.WIDE_ANGLE)
+        use = saved or {"regions": suggested, "mode": "gradient" if wide else "fein", "pattern": True}
+        dest = himmel.dest_for(gallery.sky_source(out, rel))
+        exists = os.path.getmtime(dest) if os.path.isfile(dest) else None
+        return dict(use, rel=rel, dest=os.path.basename(dest), exists=exists, saved=bool(saved), suggested=suggested,
+                    focal=focal, wide=wide, modes=himmel.MODES, width=fine.shape[1], height=fine.shape[0],
+                    png=base64.b64encode(himmel.picture(fine)).decode())
+
+    @staticmethod
+    def _sky_options(body):
+        mode = body.get("mode") or "fein"
+        if mode not in himmel.MODES:
+            raise CameraError("Unbekannte Einstellung: %s" % mode)
+        return himmel.clean_regions(body.get("regions")), mode, bool(body.get("pattern", True))
+
+    def act_gallery_sky_preview(self, body):
+        """Ergebnis im kleinen Raster – zum Ansehen, bevor gerechnet wird."""
+        try:
+            regions, mode, _ = self._sky_options(body)
+            png = himmel.preview(*self._sky_tiles(self._root(body.get("root")), body.get("rel")), regions, mode)
+        except (ValueError, OSError) as e:
+            raise CameraError(str(e)) from None
+        return {"png": base64.b64encode(png).decode()}
+
+    def act_gallery_sky(self, body):
+        """Himmel des Stapels glätten → <Stapel>_ohne-gradient daneben; das Original bleibt."""
+        out, rel = self._root(body.get("root")), body.get("rel")
+        problem = imaging.missing()
+        if problem:
+            raise CameraError("Geht nicht: " + problem)
+        try:
+            regions, mode, pattern = self._sky_options(body)
+            path = gallery.sky_source(out, rel)
+            dest = himmel.dest_for(path)
+        except (ValueError, OSError) as e:
+            raise CameraError(str(e)) from None
+        parts = rel.split("/")
+
+        def work(job):
+            job["steps"] = [s for s in himmel.STEPS if pattern or s != himmel.STEPS[2]]
+
+            def step(text):
+                job.update(step=text, index=job["steps"].index(text) + 1, percent=0.0)
+            res = himmel.flatten(path, dest, regions, mode, pattern, step)
+            gallery.save_sky_settings(out, rel, regions, mode, pattern)
+            job["result"] = gallery.rel_of(out, res["path"])
+            job["sky"] = {"before": res["before"], "after": res["after"]}
+            self.log("✔︎ %s: %s – Schwankung des Himmels %.2f → %.2f ADU, %d Bereiche geschützt" % (
+                himmel.MODES[mode], os.path.basename(dest), res["before"], res["after"], len(regions)))
+        job = self._start_job("sky", "Bänder und Gradient entfernen", body.get("root"),
+                              parts[1] if len(parts) > 2 and parts[0] == "Astro" else None, work)
+        return {"started": job["started"]}
+
     # ---------- Rechner: PixInsight auf einem zweiten Rechner (rechner.py, rechner/6d-rechner.py)
     def _rechner_client(self):
         cfg = self.rechner_cfg
@@ -1752,11 +1847,11 @@ class Studio:
                        percent=remote.get("percent") or 0.0, warnings=list(remote.get("warnings") or []))
         return update
 
-    def _download(self, client, job, rs, rel, dest):
+    def _download(self, client, job, rs, rel, dest, keep_time=False):
         job.update(steps=[], index=0, step="Ergebnis laden", percent=0.0, detail=os.path.basename(rel))
         client.get(rs, rel, dest, progress=lambda done, size: job.update(
             percent=100.0 * done / size if size else 0.0,
-            detail="%s · %.0f von %.0f MB" % (os.path.basename(rel), done / 1e6, size / 1e6)))
+            detail="%s · %.0f von %.0f MB" % (os.path.basename(rel), done / 1e6, size / 1e6)), keep_time=keep_time)
         return dest
 
     def _stack_rechner(self, out, session, root):
@@ -1782,7 +1877,7 @@ class Studio:
             if remote.get("error"):
                 raise RuntimeError("Rechner: %s" % remote["error"])
             dest = self._download(client, job, rs, remote["result"],
-                                  os.path.join(res["folder"], os.path.basename(remote["result"])))
+                                  os.path.join(res["folder"], os.path.basename(remote["result"])), keep_time=True)
             job.update(result=gallery.rel_of(out, dest), freed=remote.get("freed") or 0,
                        warnings=list(remote.get("warnings") or []))
             self.log("✔︎ Rechner: %s in %.0f s (WBPP %.0f s)" % (
@@ -1805,7 +1900,8 @@ class Studio:
         def work(job):
             job["step"] = "Stapel abgleichen"
             with self._rechner_sync_lock:
-                rechner.sync(client, rs, {name: path}, progress=self._rechner_progress(job, "Stapel"))
+                rechner.sync(client, rs, {name: path}, progress=self._rechner_progress(job, "Stapel"),
+                             keep_newer=True)
             remote = client.wait(client.start("finish", rs, name), self._follow(job))
             if remote.get("error"):
                 raise RuntimeError("Rechner: %s" % remote["error"])
@@ -1843,7 +1939,7 @@ class Studio:
             known = self._rechner_known.get(rs)
             if known is None:
                 known = self._rechner_known[rs] = client.files(rs)
-            todo = {r: p for r, p in wanted.items() if (known.get(r) or {}).get("size") != os.path.getsize(p)}
+            todo = {r: p for r, p in wanted.items() if not rechner.same_file(known.get(r), p)}
             if todo:
                 with self._rechner_sync_lock:
                     st = rechner.sync(client, rs, todo, remote=known)
@@ -2301,7 +2397,8 @@ class Handler(BaseHTTPRequestHandler):
                "/api/gallery/open": "act_gallery_open", "/api/gallery/adopt": "act_gallery_adopt",
                "/api/gallery/cull": "act_gallery_cull", "/api/gallery/export": "act_gallery_export",
                "/api/gallery/script": "act_gallery_script", "/api/gallery/check": "act_gallery_check",
-               "/api/gallery/fetch": "act_gallery_fetch",
+               "/api/gallery/select": "act_gallery_select", "/api/gallery/fetch": "act_gallery_fetch",
+               "/api/gallery/sky": "act_gallery_sky", "/api/gallery/sky/preview": "act_gallery_sky_preview",
                "/api/gallery/stack": "act_gallery_stack", "/api/gallery/finish": "act_gallery_finish",
                "/api/rechner/config": "act_rechner_config", "/api/rechner/check": "act_rechner_check",
                "/api/connection": "act_connection",
@@ -2342,7 +2439,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(st.darks_info(parse_qs(u.query).get("root", [None])[0]))
             except (ValueError, OSError, CameraError) as e:
                 self.send_json({"error": str(e)}, 404)
-        elif u.path in ("/api/gallery/items", "/api/gallery/thumb", "/api/gallery/session"):
+        elif u.path in ("/api/gallery/items", "/api/gallery/thumb", "/api/gallery/session", "/api/gallery/sky",
+                        "/api/gallery/selection"):
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             try:
                 out = st._root(q.get("root"))
@@ -2350,6 +2448,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"items": gallery.items(out, q.get("source", ""), q.get("group", ""))})
                 elif u.path == "/api/gallery/session":
                     self.send_json(st.gallery_session(q.get("root"), q.get("session")))
+                elif u.path == "/api/gallery/selection":
+                    self.send_json(st.gallery_selection(q.get("root"), q.get("session")))
+                elif u.path == "/api/gallery/sky":
+                    self.send_json(st.gallery_sky(q.get("root"), q.get("rel", "")))
                 else:
                     size = min(2400, max(64, int(q.get("size", gallery.THUMB))))
                     data, ctype = gallery.thumbnail(out, q.get("rel", ""), size)

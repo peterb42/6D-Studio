@@ -4,6 +4,7 @@ Prüft den kompletten Weg: Anmeldung, Ereignisse, Einstellungen, Livebild, Lupe,
 Download, Zugang für gphoto2 (Session-Vortäuschung) und automatisches Wiederverbinden.
 Dauer ~15 s.  Ausführen:  python3 -m unittest tests.test_simulator -v
 """
+import base64
 import importlib.util
 import os
 import shutil
@@ -397,6 +398,14 @@ class TestStudioMitSimulator(unittest.TestCase):
         job = wait_job()
         self.assertEqual((job["check"]["n"], job["check"]["main"]), (2, 2))
         self.assertEqual(st.gallery_session("studio", name)["check"]["main"], 2)
+        view = st.gallery_selection("studio", name)                     # Auslese: eins aussortieren, zurücklegen
+        one = view["frames"][0]["name"]
+        self.assertEqual(st.act_gallery_select({"session": name, "reject": [one]}), {"out": 1, "back": 0, "kept": 1})
+        self.assertEqual([f["here"] for f in st.gallery_selection("studio", name)["frames"]], [False, True])
+        self.assertEqual(st.act_gallery_select({"session": name, "reject": []}), {"out": 0, "back": 1, "kept": 2})
+        for bad in ({"reject": None}, {"reject": ["x"]}, {"reject": [f["name"] for f in view["frames"]]}):
+            with self.assertRaises(studio.CameraError):
+                st.act_gallery_select(dict({"session": name}, **bad))
 
         fake = os.path.join(tempfile.mkdtemp(), "siril-cli")
         with open(fake, "w") as f:
@@ -456,7 +465,7 @@ class TestStudioMitSimulator(unittest.TestCase):
     def test_9e_bildverwaltung_mit_pixinsight(self):
         """Stapeln mit WBPP und Fertig entwickeln mit PixInsight – PixInsight als Ersatzprogramm, das die
         Ereigniszeilen der Skripte aus studio/pixinsight/ ausgibt und Dateien wie WBPP 3.1 hinterlässt (das echte
-        PixInsight: von Hand, siehe docs/nachbearbeitung.md)."""
+        PixInsight: von Hand, siehe docs/handbuch.md)."""
         st = self.st
         sessions = [x["name"] for x in st.gallery_info()["roots"][0]["index"]["sessions"]]
         name = next(n for n in sessions if n.endswith("_Flats"))        # aus test_9c: 2 Lights, Flats, Dark-Flats
@@ -558,6 +567,22 @@ class TestStudioMitSimulator(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(studio.OUT, r)), r)
         self.assertEqual(sorted(os.path.basename(r) for r in job["results"]),
                          ["wbpp_2x2s_fertig-pi.jpg", "wbpp_2x2s_fertig-pi.tif"])
+        there = os.path.join(worker.sessions, rs, "wbpp_2x2s.xisf")
+        self.assertAlmostEqual(os.path.getmtime(local), os.path.getmtime(there), places=1)     # gilt als dieselbe
+        # auf dem Mac geändert, gleich groß: der Rechner muss die neue Fassung entwickeln
+        with open(local, "r+b") as f:
+            f.seek(-1000, os.SEEK_END)
+            f.write(b"\x07" * 500)
+        os.utime(local, (time.time() + 5,) * 2)
+        st.act_gallery_finish({"rel": studio.gallery.rel_of(studio.OUT, local), "tool": "rechner"})
+        wait_job()
+        with open(local, "rb") as a, open(there, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        # auf dem Rechner von Hand bearbeitet: nicht überschreiben
+        os.utime(there, (time.time() + 600,) * 2)
+        st.act_gallery_finish({"rel": studio.gallery.rel_of(studio.OUT, local), "tool": "rechner"})
+        self.assertTrue(wait_for(lambda: not st.gallery_job["active"], 60))
+        self.assertIn("neuere Fassung von wbpp_2x2s.xisf", st.gallery_job["error"])
 
         # während einer Serie: ein neues Light geht von selbst hoch (der Durchlauf, den der Hintergrund alle 20 s macht)
         lights = os.path.join(studio.OUT, "Astro", name, "lights")
@@ -587,6 +612,56 @@ class TestStudioMitSimulator(unittest.TestCase):
                 os.rmdir(os.path.dirname(odd))
             st.act_rechner_config({"url": ""})                          # Rechner wieder aus
         self.assertFalse(st.gallery_info()["rechner"]["configured"])
+
+    @unittest.skipUnless(studio.imaging.missing() is None, "braucht numpy und rawpy (venv)")
+    def test_9f2_baender_und_gradient_entfernen(self):
+        """Ansicht, Vorschau und Auftrag für „Bänder/Gradient …“: neuer Stapel daneben, Einstellungen gemerkt."""
+        st, np = self.st, studio.imaging.np
+        session = "2026-11-20_Schleier"
+        base = os.path.join(studio.OUT, "Astro", session)
+        self.addCleanup(shutil.rmtree, base, True)
+        os.makedirs(os.path.join(base, "siril"))
+        rng = np.random.default_rng(5)
+        y, x = np.mgrid[0:400, 0:600]
+        img = (100 + 0.05 * x + 6 * np.sin((x + y) / 40))[..., None] + rng.normal(0, 3, (400, 600, 3))
+        path = os.path.join(base, "siril", "ergebnis_30s.fit")
+        studio.imaging.write_fits(path, img, [("FOCALLEN", 135.0, None), ("EXPTIME", 30.0, None)])
+        rel = studio.gallery.rel_of(studio.OUT, path)
+
+        view = st.gallery_sky("studio", rel)
+        self.assertEqual((view["mode"], view["saved"], view["wide"], view["dest"], view["exists"]),
+                         ("fein", False, False, "ergebnis_30s_ohne-gradient.fit", None))
+        self.assertTrue(base64.b64decode(view["png"]).startswith(b"\x89PNG"))
+        region = {"x": 0.5, "y": 0.5, "rx": 0.1, "ry": 0.1}
+        body = {"root": "studio", "rel": rel, "regions": [region], "mode": "breit", "pattern": False}
+        png = base64.b64decode(st.act_gallery_sky_preview(body)["png"])
+        self.assertTrue(png.startswith(b"\x89PNG"))
+        self.assertNotEqual(png, base64.b64decode(view["png"]))
+        for bad in ({"mode": "x"}, {"regions": [{"x": 1}]}, {"rel": rel + "x"},
+                    {"regions": [dict(region, rx=1, ry=1)]}):
+            with self.assertRaises(studio.CameraError):
+                st.act_gallery_sky_preview(dict(body, **bad))
+        with open(path, "rb") as f:
+            before = f.read()
+        started = st.act_gallery_sky(body)["started"]
+        self.assertTrue(wait_for(lambda: not st.gallery_job["active"], 60), st.gallery_job)
+        job = st.gallery_job
+        self.assertEqual((job["error"], job["kind"], job["started"], len(job["steps"])), (None, "sky", started, 4))
+        self.assertLess(job["sky"]["after"], job["sky"]["before"])
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), before)                          # das Original bleibt
+        res = {r["name"]: r for r in st.gallery_session("studio", session)["results"]}
+        self.assertEqual({n: (r["flattened"], r["outdated"]) for n, r in res.items()},
+                         {"ergebnis_30s": (False, False), "ergebnis_30s_ohne-gradient": (True, False)})
+        view = st.gallery_sky("studio", rel)
+        self.assertEqual((view["saved"], view["mode"], view["pattern"], view["regions"]),
+                         (True, "breit", False, [region]))
+        self.assertTrue(view["exists"])
+        with self.assertRaisesRegex(studio.CameraError, "schon entfernt"):
+            st.act_gallery_sky(dict(body, rel=job["result"]))
+        os.utime(path, (time.time() + 60,) * 2)                         # neu gestapelt: die bearbeitete ist überholt
+        res = {r["name"]: r for r in st.gallery_session("studio", session)["results"]}
+        self.assertTrue(res["ergebnis_30s_ohne-gradient"]["outdated"])
 
     @unittest.skipUnless(studio.imaging.missing() is None, "braucht numpy und rawpy (venv)")
     def test_9g_kalibrierbilder_von_der_karte_nachladen(self):

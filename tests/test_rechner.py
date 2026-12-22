@@ -117,6 +117,43 @@ class TestRechner(unittest.TestCase):
         self.client.delete("Kamera_S", "wbpp_3x2s.xisf")
         self.assertNotIn("wbpp_3x2s.xisf", self.client.files("Kamera_S"))
 
+    def test_gleich_gross_aber_geaendert(self):
+        """Ein bearbeiteter Stapel ist so groß wie vorher: Die Änderungszeit entscheidet mit."""
+        p = write(os.path.join(self.tmp, "wbpp_3x2s.xisf"), 4000, age=600)
+        rechner.sync(self.client, "Kamera_S", {"wbpp_3x2s.xisf": p})
+        self.assertEqual(rechner.sync(self.client, "Kamera_S", {"wbpp_3x2s.xisf": p})["uploaded"], 0)
+        write(p, 4000, age=300)
+        remote = self.client.files("Kamera_S")
+        self.assertEqual(rechner.sync(self.client, "Kamera_S", {"wbpp_3x2s.xisf": p}, remote=remote)["uploaded"], 1)
+        self.assertTrue(rechner.same_file(remote["wbpp_3x2s.xisf"], p))          # auch die Liste kennt die neue Zeit
+        with open(p, "rb") as a, open(os.path.join(self.worker.sessions, "Kamera_S", "wbpp_3x2s.xisf"), "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        self.assertFalse(rechner.same_file(None, p))
+
+    def test_geholter_stapel_geht_nicht_wieder_hoch(self):
+        there = write(os.path.join(self.worker.sessions, "Kamera_S", "wbpp_3x2s.xisf"), 4000, age=900)
+        here = os.path.join(self.tmp, "wbpp_3x2s.xisf")
+        self.client.get("Kamera_S", "wbpp_3x2s.xisf", here, keep_time=True)
+        self.assertAlmostEqual(os.path.getmtime(here), os.path.getmtime(there), places=2)
+        self.assertEqual(rechner.sync(self.client, "Kamera_S", {"wbpp_3x2s.xisf": here})["uploaded"], 0)
+        self.client.get("Kamera_S", "wbpp_3x2s.xisf", here)                      # sonst: Zeit des Ladens
+        self.assertGreater(os.path.getmtime(here), os.path.getmtime(there) + 600)
+
+    def test_neuere_fassung_auf_dem_rechner_bleibt(self):
+        """Wer den Stapel auf dem Rechner von Hand bearbeitet hat, verliert das nicht stillschweigend."""
+        there = write(os.path.join(self.worker.sessions, "Kamera_S", "wbpp_3x2s.xisf"), 4000)
+        here = write(os.path.join(self.tmp, "wbpp_3x2s.xisf"), 4000, age=900)
+        with open(there, "rb") as f:
+            edited = f.read()
+        with self.assertRaisesRegex(rechner.RechnerError, "neuere Fassung von wbpp_3x2s.xisf"):
+            rechner.sync(self.client, "Kamera_S", {"wbpp_3x2s.xisf": here}, keep_newer=True)
+        with open(there, "rb") as f:
+            self.assertEqual(f.read(), edited)
+        write(here, 4000)
+        os.utime(here, (time.time() + 60,) * 2)                                  # auf dem Mac neuer: hochladen
+        st = rechner.sync(self.client, "Kamera_S", {"wbpp_3x2s.xisf": here}, keep_newer=True)
+        self.assertEqual(st["uploaded"], 1)
+
     def test_vorab_hochladen_waehrend_der_serie(self):
         out = os.path.join(self.tmp, "fotos")
         base = os.path.join(out, "Astro", "2026-11-20_M31")

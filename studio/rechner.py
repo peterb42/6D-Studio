@@ -18,6 +18,7 @@ import urllib.request
 import gallery
 
 DEFAULTS = {"url": "", "token": "", "live": False}
+MTIME_TOL = 2.0                  # Sekunden, um die Änderungszeiten abweichen dürfen (Dateisysteme runden)
 LIVE_SETTLE = 5.0                    # Sekunden: so alt muss eine Datei sein, bevor sie vorab hochgeht (fertig geladen)
 LIVE_HOURS = 12                      # vorab hochladen nur für Sitzungen, die in dieser Zeit neue Bilder bekamen
 
@@ -128,8 +129,9 @@ class Client:
             with self._open("PUT", self._p(session, rel), _Reader(f, progress), headers, timeout=120) as r:
                 return json.loads(r.read())
 
-    def get(self, session, rel, dest, progress=None):
-        """→ dest; erst als .part, dann umbenannt (ein Abbruch hinterlässt nichts Halbes unter dem richtigen Namen)."""
+    def get(self, session, rel, dest, progress=None, keep_time=False):
+        """→ dest; erst als .part, dann umbenannt (ein Abbruch hinterlässt nichts Halbes unter dem richtigen Namen).
+        keep_time: Änderungszeit vom Rechner übernehmen – der Abgleich erkennt die Datei dann als dieselbe."""
         tmp = dest + ".part"
         with self._open("GET", self._p(session, rel), timeout=120) as r, open(tmp, "wb") as f:
             done = 0
@@ -141,6 +143,9 @@ class Client:
                 done += len(chunk)
                 if progress:
                     progress(done, int(r.headers.get("Content-Length") or 0))
+            mtime = r.headers.get("X-Mtime")
+        if keep_time and mtime:
+            os.utime(tmp, (float(mtime), float(mtime)))
         os.replace(tmp, dest)
         return dest
 
@@ -200,20 +205,31 @@ def live_files(out, session, library, settle=LIVE_SETTLE, now=None):
     return wanted
 
 
-def sync(client, session, wanted, remote=None, delete_prefix=None, progress=None):
-    """Fehlende oder geänderte Dateien hochladen (Vergleich über die Größe); mit delete_prefix auch Dateien darunter
-    löschen, die nicht mehr gewünscht sind (aussortiert, nicht passend). progress(i, n, Bytes, Bytes gesamt).
+def same_file(entry, path):
+    """Liegt genau diese Datei schon auf dem Rechner? Die Größe allein genügt nicht: Ein bearbeiteter Stapel ist
+    genauso groß wie vorher. Beim Hochladen bekommt die Datei dort die Änderungszeit vom Mac."""
+    st = os.stat(path)
+    return bool(entry) and entry.get("size") == st.st_size and abs((entry.get("mtime") or 0) - st.st_mtime) <= MTIME_TOL
+
+
+def sync(client, session, wanted, remote=None, delete_prefix=None, progress=None, keep_newer=False):
+    """Fehlende oder geänderte Dateien hochladen (Größe oder Änderungszeit anders); mit delete_prefix auch Dateien
+    darunter löschen, die nicht mehr gewünscht sind (aussortiert, nicht passend). progress(i, n, Bytes, Bytes gesamt).
+    keep_newer: abbrechen statt eine Datei zu überschreiben, die auf dem Rechner neuer ist (dort bearbeitet).
     → {uploaded, bytes, deleted, kept}"""
     remote = client.files(session) if remote is None else remote
-    todo = [(rel, p) for rel, p in sorted(wanted.items())
-            if (remote.get(rel) or {}).get("size") != os.path.getsize(p)]
+    todo = [(rel, p) for rel, p in sorted(wanted.items()) if not same_file(remote.get(rel), p)]
+    for rel, p in todo if keep_newer else []:
+        if rel in remote and (remote[rel].get("mtime") or 0) > os.path.getmtime(p) + MTIME_TOL:
+            raise RechnerError("Auf dem Rechner liegt eine neuere Fassung von %s – dort bearbeitet? Damit nichts "
+                               "verloren geht, dort unter anderem Namen speichern oder löschen" % rel)
     total, sent = sum(os.path.getsize(p) for _, p in todo), 0
     for i, (rel, p) in enumerate(todo):
         if progress:
             progress(i, len(todo), sent, total)
         client.put(session, rel, p, progress and (lambda n, i=i, s=sent: progress(i, len(todo), s + n, total)))
         sent += os.path.getsize(p)
-        remote[rel] = {"size": os.path.getsize(p)}
+        remote[rel] = {"size": os.path.getsize(p), "mtime": os.path.getmtime(p)}
     deleted = 0
     if delete_prefix:
         for rel in sorted(remote):

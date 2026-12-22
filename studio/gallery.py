@@ -32,6 +32,7 @@ import time
 import astro
 import calib
 import darks
+import himmel
 import imaging
 
 GROUPS = (("lights", "Lights", "light"), ("darks", "Darks", "dark"), ("biases", "Bias", "bias"),
@@ -567,7 +568,8 @@ def file_from_card(out, session, row, data):
 
 # ---------------------------------------------------------------- Nachbearbeitung einer Sitzung
 CHECK_FILE = ".pruefung.json"
-COUNT_STARS = 300               # Sterne zählen bis hier (zum Ausrichten reichen die hellsten 100)
+NAME_CLOCK = re.compile(r"_\d{8}-(\d{2})(\d{2})(\d{2})_")       # Aufnahmezeit im Dateinamen der Serien
+CHECK_VERSION = 2               # Aufbau der Datei: 2 = mit Wolkenkarte und drei Stufen (auslese.py)
 
 
 def session_summary(out, session, library):
@@ -588,14 +590,6 @@ def session_summary(out, session, library):
                      "„Fertig entwickeln“ gleicht den Hintergrund aus, Flats wären besser.")
     if not cal["bias"]["n"] and not cal["bias"]["master"] and not cal["dark"]["n"] and not {"bias", "dark"} & set(card):
         hints.append("Weder Bias noch Darks – als Offset dient der Schwarzwert der Kamera.")
-    check = None
-    try:
-        with open(os.path.join(base, CHECK_FILE), encoding="utf-8") as f:
-            check = json.load(f)
-        names = sorted(os.path.basename(p) for p in lights)
-        check["stale"] = sorted(fr["name"] for fr in check["frames"]) != names
-    except (OSError, ValueError, KeyError):
-        check = None
     results = []
     for folder in RESULT_FOLDERS:
         if os.path.isdir(os.path.join(base, folder)):
@@ -612,75 +606,139 @@ def session_summary(out, session, library):
         hits = sorted((h for h in finished.get(r["name"], []) if h[1] >= r["mtime"] - 1), key=lambda h: -h[1])
         r["finished_jpg"] = hits[0][0] if hits else None
         r["finished_by"] = sorted({h[2] for h in hits})
+        base_name = r["name"][:-len(himmel.SUFFIX)] if r["name"].endswith(himmel.SUFFIX) else None
+        r["flattened"] = bool(base_name)                 # Bänder und Gradient entfernt (himmel.py)
+        r["outdated"] = any(o["name"] == base_name and o["mtime"] > r["mtime"] + 1 for o in results)
     return {"session": session, "lights": len(lights), "lights_raw": sum(kind_of(p) == "raw" for p in lights),
             "calib": cal, "dark": dark_status(sets["dark"]), "on_card": card, "not_found": lost,
-            "hints": hints, "check": check, "results": results[:8],
+            "hints": hints, "check": check_status(out, session), "results": results[:8],
             "pixinsight": os.path.isdir(os.path.join(base, "pixinsight"))}
 
 
+def _light_places(base):
+    """Lights einer Sitzung samt den aussortierten → {Name: (Pfad, liegt noch bei den Lights)}. Zählt nach dem RAW;
+    nur ohne RAWs nach dem JPEG."""
+    found = {}
+    for folder, here in (("lights", True), (os.path.join("verworfen", "lights"), False)):
+        for p in _files(os.path.join(base, folder)):
+            found.setdefault(os.path.basename(p), (p, here))
+    for kind in ("raw", "jpeg"):
+        hit = {n: v for n, v in found.items() if kind_of(n) == kind}
+        if hit:
+            return dict(sorted(hit.items()))
+    return {}
+
+
+def _read_check(base):
+    """Letzte Prüfung (auslese.py) oder None – auch, wenn sie aus einer älteren Fassung des Studios stammt."""
+    try:
+        with open(os.path.join(base, CHECK_FILE), encoding="utf-8") as f:
+            check = json.load(f)
+        return check if check.get("v") == CHECK_VERSION and check["frames"] else None
+    except (OSError, ValueError, KeyError, AttributeError):
+        return None
+
+
+def _write_check(base, check):
+    path = os.path.join(base, CHECK_FILE)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(check, f, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
+
+
 def check_lights(out, session, progress=None):
-    """Lights prüfen wie der Live-Stack: Sterne finden, jedem Bild ein Bildfeld zuordnen (Sterne passen zusammen),
-    Ausreißer im Hauptfeld markieren – andere Bildausschnitte, wenige Sterne (Wolken, Tau), unscharfe oder
-    verwackelte Sterne, heller Himmel. Ergebnis auch in <Sitzung>/.pruefung.json."""
+    """Lights messen und miteinander vergleichen (auslese.py): Wolken, Tau, Dach oder Baum, unscharfe und verwackelte
+    Sterne, anderer Bildausschnitt. Schon aussortierte zählen mit – so lässt sich die Auslese später ändern. Ergebnis
+    auch in <Sitzung>/.pruefung.json."""
     problem = imaging.missing()
     if problem:
         raise ValueError(problem)
-    import livestack
-    np = imaging.np
+    import auslese
     base = session_path(out, session)
-    lights = [p for p in _files(os.path.join(base, "lights")) if kind_of(p) == "raw"] or \
-        [p for p in _files(os.path.join(base, "lights")) if kind_of(p) == "jpeg"]
-    if not lights:
+    places = _light_places(base)
+    names = list(places)
+    if not any(here for _, here in places.values()):
         raise ValueError("Keine Lights in %s" % session)
-    progress = progress or (lambda *a: None)
-    frames, fields = [], []                          # fields: [(Referenz-Sterne, [Indizes])]
-    for i, p in enumerate(lights):
-        f = imaging.load(p)
-        if f.cfa:
-            x = f.data - np.float32(f.black)
-            livestack.hot_filter(x)
-            rgb = imaging.superpixel(x)
-        else:
-            rgb = f.data
-        found, fwhm = livestack.find_stars(rgb.sum(2), max_stars=COUNT_STARS)   # zählen: Wolken = weniger Sterne
-        stars = found[:livestack.MAX_STARS]                          # ausrichten mit den hellsten
-        info = {"name": os.path.basename(p), "rel": rel_of(out, p), "stars": len(found),
-                "fwhm": round(fwhm, 2) if fwhm else None, "bg": round(float(np.median(rgb[::8, ::8, 1])), 1),
-                "field": None, "why": None}
-        if len(stars) >= livestack.MIN_STARS:
-            for k, (ref, members) in enumerate(fields):
-                if livestack.register(stars, ref) is not None:
-                    members.append(i)
-                    info["field"] = k
-                    break
-            else:
-                fields.append((stars, [i]))
-                info["field"] = len(fields) - 1
-        frames.append(info)
-        progress(i + 1, len(lights), info["name"])
-    main = max(range(len(fields)), key=lambda k: len(fields[k][1])) if fields else None
-    inside = [f for f in frames if f["field"] == main]
-    med = lambda key: float(np.median([f[key] for f in inside if f[key]])) if inside else 0.0  # noqa: E731
-    m_stars, m_fwhm, m_bg = med("stars"), med("fwhm"), med("bg")
-    for f in frames:
-        if f["field"] is None:
-            f["why"] = "kaum Sterne (%d)" % f["stars"]
-        elif f["field"] != main:
-            f["why"] = "anderer Bildausschnitt"
-        elif m_stars and f["stars"] < 0.5 * m_stars:
-            f["why"] = "wenige Sterne (%d statt ~%d) – Wolken, Tau?" % (f["stars"], m_stars)
-        elif m_fwhm and f["fwhm"] and f["fwhm"] > 1.5 * m_fwhm:
-            f["why"] = "Sterne unscharf (FWHM %.1f statt ~%.1f px) – Wind, Fokus?" % (f["fwhm"], m_fwhm)
-        elif m_bg and f["bg"] > 1.3 * m_bg + 5:
-            f["why"] = "heller Himmel – Wolken, Licht, Dämmerung?"
-    odd = [f for f in frames if f["why"]]
-    other = [f for f in odd if f["why"] == "anderer Bildausschnitt"]
-    result = {"time": time.strftime("%Y-%m-%d %H:%M"), "n": len(frames), "main": len(inside),
-              "fields": len(fields), "frames": frames, "suggest": [f["rel"] for f in odd],
-              "other_field": len(other), "first_other": other[0]["name"] if other else None}
-    with open(os.path.join(base, CHECK_FILE), "w", encoding="utf-8") as f:
-        json.dump(result, f, ensure_ascii=False, indent=1)
-    return result
+    ms = auslese.measure_all([places[n][0] for n in names], progress)
+    fields = auslese.assign_fields(ms)
+    count = {}
+    for n, k in zip(names, fields):                  # das Hauptfeld bestimmen die Bilder, die noch dabei sind
+        if k is not None:
+            count[k] = count.get(k, 0) + (1 if places[n][1] else 1e-3)
+    main = max(count, key=count.get) if count else None
+    frames = []
+    for n, m, k, e in zip(names, ms, fields, auslese.evaluate(ms, fields, main)):
+        frames.append({"name": n, "time": m["time"], "exposure": m["exposure"], "stars": m["stars"], "field": k,
+                       "fwhm": round(m["fwhm"], 2) if m["fwhm"] else None,
+                       "elong": round(m["elong"], 2) if m["elong"] else None, "clouds": e["clouds"], "dark": e["dark"],
+                       "light": e["light"], "sky": e["sky"], "map": e["map"],
+                       "why": {level: auslese.judge(m, k, main, e, level) for level in auslese.LEVELS}})
+    odd = [f for f in frames if f["why"][auslese.DEFAULT_LEVEL] and places[f["name"]][1]]
+    other = [f for f in frames if f["field"] not in (None, main)]
+    result = {"v": CHECK_VERSION, "time": time.strftime("%Y-%m-%d %H:%M"), "n": len(frames),
+              "main": sum(f["field"] == main for f in frames if main is not None), "fields": len(count),
+              "frames": frames, "other_field": len(other), "first_other": other[0]["name"] if other else None,
+              "decided": None}
+    _write_check(base, result)
+    return dict(result, suggest=[rel_of(out, places[f["name"]][0]) for f in odd])
+
+
+def check_status(out, session):
+    """Kurzfassung der letzten Prüfung für den Ablauf: Was ist auffällig und noch dabei, wurde schon ausgelesen?"""
+    import auslese
+    base = session_path(out, session)
+    check = _read_check(base)
+    if not check:
+        return None
+    places, known = _light_places(base), {f["name"] for f in check["frames"]}
+    odd = [f for f in check["frames"] if f["why"][auslese.DEFAULT_LEVEL] and places.get(f["name"], (0, False))[1]]
+    here = [n for n, (_, h) in places.items() if h]
+    clouds = sum(any(w.startswith("Wolken") for w in f["why"][auslese.DEFAULT_LEVEL]) for f in odd)
+    return {"time": check["time"], "n": check["n"], "main": check["main"], "other_field": check["other_field"],
+            "first_other": check["first_other"], "suggest": [rel_of(out, places[f["name"]][0]) for f in odd],
+            "clouds": clouds, "decided": check.get("decided"), "kept": len(here), "out": len(places) - len(here),
+            "stale": any(n not in known for n in here)}            # neue Lights seit der Prüfung
+
+
+def selection(out, session):
+    """Alles für die Ansicht „Lights auslesen“: Messwerte je Bild, wo es liegt und was als Vorschau dient."""
+    import auslese
+    base = session_path(out, session)
+    check = _read_check(base)
+    if not check:
+        raise ValueError("Noch nicht geprüft – zuerst „Lights prüfen“")
+    places, frames = _light_places(base), []
+    for f in check["frames"]:
+        if f["name"] not in places:                                # seither gelöscht oder verschoben
+            continue
+        path, here = places[f["name"]]
+        jpg = next((os.path.splitext(path)[0] + e for e in (".JPG", ".jpg", ".JPEG", ".jpeg")
+                    if os.path.isfile(os.path.splitext(path)[0] + e)), path)
+        clock = NAME_CLOCK.search(f["name"])                       # Uhr des Macs; die der Kamera geht oft anders
+        shown = "%s:%s:%s" % clock.groups() if clock else (f["time"] or "")[11:19]
+        frames.append(dict(f, here=here, preview=rel_of(out, jpg), clock=shown))
+    return {"session": session, "time": check["time"], "decided": check.get("decided"), "frames": frames,
+            "grid": auslese.GRID, "levels": auslese.LEVELS, "level": auslese.DEFAULT_LEVEL}
+
+
+def apply_selection(out, session, reject):
+    """Auslese übernehmen: reject (Dateinamen) nach verworfen/, die übrigen geprüften zurück zu den Lights.
+    → {"out": jetzt aussortiert, "back": jetzt zurückgelegt, "kept": Lights danach}"""
+    base = session_path(out, session)
+    check = _read_check(base)
+    if not check:
+        raise ValueError("Noch nicht geprüft – zuerst „Lights prüfen“")
+    places, known, reject = _light_places(base), {f["name"] for f in check["frames"]}, set(reject)
+    if reject - known:
+        raise ValueError("Unbekanntes Light: %s" % sorted(reject - known)[0])
+    away = [rel_of(out, p) for n, (p, here) in places.items() if here and n in reject]
+    back = [rel_of(out, p) for n, (p, here) in places.items() if not here and n in known and n not in reject]
+    if len(away) == sum(here for _, here in places.values()) and not back:
+        raise ValueError("Damit bliebe kein Light übrig")
+    cull(out, away)
+    cull(out, back, restore=True)
+    _write_check(base, dict(check, decided=time.strftime("%Y-%m-%d %H:%M")))
+    return {"out": len(away), "back": len(back), "kept": sum(here for _, here in _light_places(base).values())}
 
 
 # ---------------------------------------------------------------- Kalibrierbilder für Export und Skript
@@ -1252,6 +1310,68 @@ def _finish_source(out, rel):
     if channels != 3:
         raise ValueError("Nur farbige (debayerte) Stapel lassen sich fertig entwickeln")
     return path
+
+
+# ---------------------------------------------------------------- Bänder und Gradient entfernen (himmel.py)
+SKY_FILE = ".himmel.json"        # je Sitzung: geschützte Bereiche und Einstellungen je Stapel
+WIDE_ANGLE = 50                  # mm: darunter ist die Milchstraße im Bild wahrscheinlich – Vorgabe „nur Gradient“
+
+
+def sky_source(out, rel):
+    path = _finish_source(out, rel)
+    if os.path.splitext(path)[0].endswith(himmel.SUFFIX):
+        raise ValueError("Hier sind Bänder und Gradient schon entfernt – vom ursprünglichen Stapel ausgehen")
+    return path
+
+
+def _sky_file(out, rel):
+    parts = rel_of(out, safe_path(out, rel)).split(os.sep)
+    return os.path.join(session_path(out, parts[1]), SKY_FILE) if len(parts) > 3 and parts[0] == "Astro" else None
+
+
+def _read_sky(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def sky_settings(out, rel):
+    """Zuletzt benutzte Einstellungen für diesen Stapel, sonst die jüngsten der Sitzung (gleiches Bildfeld)."""
+    saved = _read_sky(_sky_file(out, rel))
+    name = os.path.splitext(os.path.basename(rel))[0]
+    hit = saved.get(name) or max(saved.values(), key=lambda s: s.get("time") or 0, default=None)
+    if not hit or hit.get("mode") not in himmel.MODES:
+        return None
+    try:
+        return {"regions": himmel.clean_regions(hit.get("regions")), "mode": hit["mode"],
+                "pattern": bool(hit.get("pattern", True))}
+    except ValueError:
+        return None
+
+
+def save_sky_settings(out, rel, regions, mode, pattern):
+    path = _sky_file(out, rel)
+    if not path:
+        return
+    saved = _read_sky(path)
+    saved[os.path.splitext(os.path.basename(rel))[0]] = {"regions": regions, "mode": mode, "pattern": pattern,
+                                                         "time": time.time()}
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(saved, f, ensure_ascii=False, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def sky_focal(out, rel):
+    """Brennweite des Stapels oder der Lights seiner Sitzung; None = unbekannt."""
+    focal = meta_of(safe_path(out, rel)).get("focal")
+    parts = rel_of(out, safe_path(out, rel)).split(os.sep)
+    if not focal and len(parts) > 3 and parts[0] == "Astro":
+        lights = _raws(os.path.join(session_path(out, parts[1]), "lights"))
+        focal = meta_of(lights[0]).get("focal") if lights else None
+    return focal
 
 
 def prepare_pi_finish(out, rel, exe, model=None):

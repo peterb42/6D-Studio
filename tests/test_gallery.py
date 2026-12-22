@@ -445,14 +445,16 @@ class TestNachbearbeitung(unittest.TestCase):
         self.assertEqual(seen, list(range(1, 8)))
         self.assertEqual((res["n"], res["fields"], res["other_field"]), (7, 2, 2))
         self.assertTrue(res["first_other"].endswith("_0006.CR2"))
-        why = {f["name"][-8:-4]: f["why"] for f in res["frames"]}
-        self.assertTrue(why["0005"].startswith("wenige Sterne"), why)
-        self.assertEqual([why[k] for k in ("0001", "0002", "0003", "0004")], [None] * 4)
+        why = {f["name"][-8:-4]: f["why"]["mittel"] for f in res["frames"]}
+        self.assertRegex(why["0005"][0], "^Sterne .* schwächer – Wolken")
+        self.assertEqual([why[k] for k in ("0001", "0002", "0003", "0004")], [[]] * 4)
+        self.assertEqual(why["0006"], ["anderer Bildausschnitt"])
         self.assertEqual(len(res["suggest"]), 3)
         sm = gallery.session_summary(self.a.out, SESSION, None)
         self.assertEqual((sm["check"]["main"], sm["check"]["stale"]), (5, False))
         gallery.cull(self.a.out, res["suggest"])
-        self.assertTrue(gallery.session_summary(self.a.out, SESSION, None)["check"]["stale"])
+        sm = gallery.session_summary(self.a.out, SESSION, None)["check"]
+        self.assertEqual((sm["kept"], sm["out"], sm["suggest"], sm["stale"]), (4, 3, [], False))
 
 
 # Zeilen wie aus dem echten Lauf von WBPP 3.1.2 (PixInsight 1.9.6) mit studio/pixinsight/6d-wbpp-ereignisse.js

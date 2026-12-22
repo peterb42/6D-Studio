@@ -160,6 +160,39 @@ table.mini td.why{color:var(--muted)}
 .galjob .bar{margin-top:6px}
 .galviewer{position:fixed;inset:0;background:#000e;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;z-index:60;cursor:zoom-out}
 .galviewer img{max-width:96vw;max-height:90vh;object-fit:contain}
+.skyview{position:fixed;inset:0;background:#000d;z-index:55;overflow:auto;padding:14px}
+.skybox{max-width:1180px;margin:0 auto;background:var(--panel);border:1px solid var(--line2);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:9px;font-size:13px}
+.skybox .hint{margin:0}
+.skyhead,.skyopts{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.skyhead .spacer,.skyopts .spacer{flex:1}
+.skypic{position:relative;margin:0 auto;background:#000;border-radius:6px;overflow:hidden;min-height:120px}
+.skypic img{width:100%;height:100%;display:block;user-select:none}
+.skypic svg{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+.skypic ellipse{fill:#5b9dff14;stroke:#7fb2ff;stroke-width:1.4;cursor:move;vector-effect:non-scaling-stroke}
+.skypic .on ellipse{fill:#5b9dff2b;stroke:#fff}
+.skypic .knob{fill:#fff;stroke:#0a0c10;cursor:nwse-resize}
+.skypic .del{cursor:pointer}
+.skypic .del circle{fill:var(--err);stroke:#0a0c10}
+.skypic .del path{stroke:#fff;stroke-width:1.8;stroke-linecap:round}
+.skybusy{position:absolute;left:50%;top:12px;transform:translateX(-50%);background:#000c;border-radius:6px;padding:5px 12px;pointer-events:none}
+.skyopts label{display:flex;align-items:center;gap:6px}
+.skypic img.plain{image-orientation:none}
+.skypic canvas{position:absolute;inset:0;width:100%;height:100%;image-rendering:pixelated;pointer-events:none}
+.ausbadge{position:absolute;left:10px;top:10px;background:#000b;border-radius:6px;padding:5px 10px;display:flex;gap:8px;align-items:baseline;max-width:calc(100% - 20px);flex-wrap:wrap}
+.ausbadge b.in{color:#8db8ff}.ausbadge b.out{color:var(--err)}
+.auschart{position:relative}
+.auschart svg{display:block;width:100%;cursor:pointer;outline:none}
+.auschart text{fill:var(--muted);font-size:11px}
+.auschart .in{fill:#3f83f0}.auschart .out{fill:var(--err)}
+.auschart .base{stroke:var(--line2)}.auschart .lim{stroke:var(--muted);stroke-dasharray:3 3}
+.auschart .cur{fill:#ffffff14;stroke:#ffffff8c}
+.auschart .x{stroke:var(--err);stroke-width:1.6;stroke-linecap:round}
+.austip{position:absolute;z-index:2;pointer-events:none;background:#0b0e14;border:1px solid var(--line2);border-radius:7px;padding:6px 9px;font-size:12px;white-space:nowrap}
+.austip b{font-variant-numeric:tabular-nums}
+.auskey{display:inline-flex;align-items:center;gap:5px}
+.auskey i{width:10px;height:10px;border-radius:2px;display:inline-block}
+.austab{max-height:220px;overflow:auto}
+.austab tr{cursor:pointer}
 .anahead{display:flex;align-items:center;gap:8px;margin-top:14px;padding-top:10px;border-top:1px solid var(--line)}
 .anahead .hint{flex:1;margin:0}
 .ana .it{display:grid;grid-template-columns:16px 1fr;gap:0 6px;margin:8px 0;font-size:13px}
@@ -273,6 +306,37 @@ body.night #red{display:block}
       <div class="note" id="galTools"></div>
     </div>
     <div class="galviewer" id="galViewer" hidden><img id="galViewerImg" alt=""><div class="hint" id="galViewerCap"></div></div>
+    <div class="skyview" id="skyView" role="dialog" aria-label="Bänder und Gradient entfernen" hidden><div class="skybox">
+      <div class="skyhead"><b>Bänder und Gradient entfernen</b><span class="hint" id="skyName"></span><span class="spacer"></span>
+        <button class="btn" id="skyBefore">Vorher</button><button class="btn" id="skyAfter">Ergebnis</button>
+        <button class="x" id="skyClose" title="Schließen (Esc)">✕</button></div>
+      <div class="skypic" id="skyPic"><img id="skyImg" alt="" draggable="false"><svg id="skySvg"></svg><div class="skybusy" id="skyBusy"></div></div>
+      <div class="hint"><b>Kreise ein, was Nebel ist.</b> Alles Flächige außerhalb der Ellipsen gilt als Dunst und Stadtlicht und wird abgezogen. Ziehen auf freiem Himmel: neue Ellipse · Ellipse ziehen: verschieben · weißer Punkt: Größe · rotes ✕ oder Entf: löschen. Das Bild ist hart gestreckt, damit die Bänder zu sehen sind.</div>
+      <div class="skyopts" id="skyModes"></div>
+      <div class="hint" id="skyModeText"></div>
+      <div class="skyopts">
+        <label title="Feine Linien des Sensors, die auf dem geglätteten Himmel sonst auffallen"><input type="checkbox" id="skyPattern"> Zeilen- und Spaltenmuster des Sensors entfernen (zeigt die Vorschau nicht)</label>
+        <label id="skyThenRow"><input type="checkbox" id="skyThen"> <span id="skyThenText"></span></label></div>
+      <div class="skyopts"><button class="btn" id="skySuggest" title="Nebel und große Sternhöfe, die das Studio selbst gefunden hat">Vorschläge</button><button class="btn" id="skyClear">Alle Ellipsen löschen</button>
+        <span class="hint" id="skyInfo"></span><span class="spacer"></span>
+        <button class="btn" id="skyCancel">Abbrechen</button><button class="btn primary" id="skyGo">Entfernen</button></div>
+    </div></div>
+    <div class="skyview" id="ausView" role="dialog" aria-label="Lights auslesen" hidden><div class="skybox">
+      <div class="skyhead"><b>Lights auslesen</b><span class="hint" id="ausName"></span><span class="spacer"></span>
+        <span class="hint" id="ausLoad"></span>
+        <label class="check" title="Beim Abspielen und Blättern die aussortierten überspringen"><input type="checkbox" id="ausOnly"> nur die, die bleiben</label>
+        <label class="check"><input type="checkbox" id="ausMark" checked> Wolken markieren</label>
+        <button class="btn" id="ausPrev" title="Vorheriges Bild (←)">‹</button><button class="btn" id="ausPlay" title="Wie Blink in PixInsight (P)">▶︎ Abspielen</button><button class="btn" id="ausNext" title="Nächstes Bild (→)">›</button>
+        <button class="x" id="ausClose" title="Schließen (Esc)">✕</button></div>
+      <div class="skypic" id="ausPic"><img id="ausImg" class="plain" alt="" draggable="false"><canvas id="ausMap"></canvas><div class="ausbadge" id="ausBadge"></div></div>
+      <div class="auschart" id="ausChart"></div>
+      <div class="skyopts"><span class="lbl">Strenge</span><span id="ausLevels" class="skyopts"></span><span class="spacer"></span>
+        <button class="btn" id="ausToggle" title="Leertaste"></button></div>
+      <div class="hint" id="ausHelp">Klick auf einen Balken zeigt das Bild, <b>Leertaste</b> sortiert es aus oder behält es, <b>Umschalt-Klick</b> setzt alle bis dorthin genauso wie das gezeigte Bild.</div>
+      <details class="hint"><summary>Als Tabelle</summary><div class="austab" id="ausTable"></div></details>
+      <div class="skyopts"><span id="ausSum"></span><span class="spacer"></span>
+        <button class="btn" id="ausCancel">Abbrechen</button><button class="btn primary" id="ausGo"></button></div>
+    </div></div>
     <div class="under" id="stackUnder" hidden>
       <div class="group" title="Nur die Anzeige – die gespeicherten FITS-Daten bleiben linear">
         <span class="lbl">Helligkeit</span><input type="range" id="stStretch" min="0.05" max="0.5" step="0.01" value="0.25">
@@ -1045,7 +1109,7 @@ const WIZ_COUNT = {bias: 40, dark: 20, flat: 25, darkflat: 25};
 let wiz = {open: false, kind: store.get('wiz.kind', 'dark'), sid: null, need: null};   // need: Bedarf einer Sitzung
 const DARK_MIN_EXPOSURE = 0.8;             // wie calib.DARK_MIN_EXPOSURE: kürzere Darks sind nur Bias
 const FLAT_LEVEL = [0.2, 0.8];             // wie calib.FLAT_LEVEL
-const pct = x => `${Math.round(x * 100)} %`;
+const pct = x => x === null || x === undefined ? '–' : `${Math.round(x * 100)} %`;
 function flatLevelCheck(level) {
   if (level === null || level === undefined) return null;
   if (level < FLAT_LEVEL[0]) return [null, `Flats ${pct(level)} hell – zu dunkel: Belichtungskorrektur +1…+2 EV, dann neu starten`];
@@ -1325,7 +1389,11 @@ function galCaption(it) {
   return parts.join(' · ');
 }
 function galShort(it) {
-  const n = it.name, m = n.match(/_(\d{4})$/);
+  const flat = /_ohne-gradient(?=_|$)/;                 // himmel.py: Bänder und Gradient entfernt
+  return galBase(it.name.replace(flat, '')) + (flat.test(it.name) ? ' · ohne Gradient' : '');
+}
+function galBase(n) {
+  const m = n.match(/_(\d{4})$/);
   if (m) return m[1];
   const ls = n.match(/^LIVESTACK_(\d{8})-(\d{2})(\d{2})\d{2}_(\d+)x/);
   if (ls) return `Live-Stack ${ls[4]}× · ${ls[2]}:${ls[3]}`;
@@ -1416,7 +1484,7 @@ function renderGalRcfg() {                              // eigener Kasten: die F
   box.hidden = !GAL.rcfg;
   if (!GAL.rcfg) return;
   box.innerHTML = '<b>Rechner – PixInsight auf einem zweiten Rechner</b>'
-    + '<div class="hint">Auf dem Rechner läuft <code>rechner/6d-rechner.py</code> (Anleitung: <code>docs/rechner.md</code>). Adresse und Schlüssel zeigt er beim Start; über Tailscale ist er auch unterwegs erreichbar.</div>'
+    + '<div class="hint">Auf dem Rechner läuft <code>rechner/6d-rechner.py</code> (Anleitung: <code>docs/handbuch.md</code>, Kapitel 10). Adresse und Schlüssel zeigt er beim Start; über Tailscale ist er auch unterwegs erreichbar.</div>'
     + `<div class="row"><span class="lbl">Adresse</span><input type="text" id="rcUrl" placeholder="http://100.101.102.103:8090" value="${esc(r.url || '')}">`
     + `<span class="lbl">Schlüssel</span><input type="password" id="rcToken" autocomplete="off" placeholder="${r.token_set ? 'gespeichert – leer lassen' : 'aus <daten>/token'}"></div>`
     + `<label class="row"><input type="checkbox" id="rcLive"${r.live ? ' checked' : ''}> Neue Rohbilder schon während der Serie hochladen (alle 20 s) – beim Stapeln fehlen dann nur noch die letzten</label>`
@@ -1479,6 +1547,8 @@ function galMissing(tool) {                             // was beim Stapeln fehl
   const c = GAL.summary.calib, card = GAL.summary.on_card || {}, dk = GAL.summary.dark, out = [];
   // Reste auf der Karte stören nur, wenn auf dem Mac weniger liegt (Lights: immer)
   const open = Object.fromEntries(Object.entries(card).filter(([t, n]) => t === 'light' || n > c[t].n));
+  const ck = GAL.summary.check, odd = ck && !ck.decided ? ck.suggest.length : 0;
+  if (odd) out.push(`<b>${odd} von ${ck.kept} Lights sind auffällig</b>${ck.clouds ? ` (${ck.clouds}× Wolken)` : ''} und noch dabei – in Schritt 1 auslesen.`);
   if (galCounts(open)) out.push(`Noch auf der Karte der Kamera: <b>${galCounts(open)}</b>.`);
   const noDarks = dk && !dk.fits;                         // zu kalt, zu warm oder gar keine: Satz vom Server
   if (noDarks && dk.needed && !open.dark) out.push(esc(dk.text));
@@ -1503,15 +1573,17 @@ function renderGalFlow() {
   const cal = (label, x) => x.n ? `${label} ${x.n}${x.from ? ` (aus ${x.from})` : ''}` : x.master ? `${label}: Master` : `${label} –`;
   const skipped = Object.entries(c).filter(([, x]) => x.skipped).map(([t, x]) => `${x.skipped} ${GAL.info.frame_types[t]}`);
   const ck = sm.check;
-  let check = '<div class="hint">Noch nicht geprüft. Die Prüfung findet Bilder mit anderem Ausschnitt, Wolken oder unscharfen Sternen (~0,5 s je Light).</div>';
-  if (ck) {
+  let check = '<div class="hint">Noch nicht geprüft. Die Prüfung findet Wolken, Tau, Dach oder Baum im Bild, unscharfe und längliche Sterne und andere Bildausschnitte (~0,3 s je Light).</div>';
+  if (ck && ck.decided && !ck.stale) check = `<div>Ausgelesen ${esc(ck.decided)}: <b>${ck.kept}</b> bleiben${ck.out ? `, ${ck.out} aussortiert` : ''} <span class="ok">✓</span></div>`;
+  else if (ck) {
     const odd = ck.suggest.length;
-    check = `<div>Geprüft ${esc(ck.time)}${ck.stale ? ' <span class="warn">(Lights seither geändert)</span>' : ''}: <b>${ck.main}</b> im Hauptfeld`
+    check = `<div>Geprüft ${esc(ck.time)}${ck.stale ? ' <span class="warn">(neue Lights seither)</span>' : ''}: <b>${ck.main}</b> im Hauptfeld`
       + (ck.other_field ? ` · <span class="warn">${ck.other_field} anderer Bildausschnitt</span> (ab ${esc(galShort({name: ck.first_other.replace(/\.[^.]+$/, '')}))})` : '')
-      + (odd - ck.other_field > 0 ? ` · <span class="warn">${odd - ck.other_field} auffällig</span>` : '')
+      + (ck.clouds ? ` · <span class="warn">${ck.clouds}× Wolken</span>` : '')
+      + (odd - ck.clouds - ck.other_field > 0 ? ` · <span class="warn">${odd - ck.clouds - ck.other_field} sonst auffällig</span>` : '')
       + (!odd ? ' · <span class="ok">alles passt ✓</span>' : '') + '</div>';
   }
-  const odd = ck && !ck.stale ? ck.suggest.length : 0;
+  const odd = ck && !ck.stale && !ck.decided ? ck.suggest.length : 0;
   const ncal = c.bias.n + c.dark.n + c.flat.n + c.darkflat.n;     // Sekunden: Siril 1.4 bzw. WBPP 3.1 auf einem M1
   const est = Math.round((tool === 'pixinsight' ? 20 + sm.lights_raw * 10 + ncal * 0.8 : sm.lights_raw * 2.6 + ncal * 0.4) / 60) || 1;
   const calText = [c.dark.n || c.dark.master ? 'Darks' : '', c.bias.n || c.bias.master ? 'Bias' : '', c.flat.n || c.flat.master ? 'Flats' : '',
@@ -1520,8 +1592,10 @@ function renderGalFlow() {
   const name = TOOL_NAME[tool] || '';
   const res = sm.results.map(r => `<div class="fitem"><img src="${galThumb(r.finished_jpg || r.preview, 200)}" data-big="${esc(r.finished_jpg || r.preview)}" alt="">`
     + `<div><b>${esc(galShort(r))}</b> <span class="hint">${esc((r.meta.time || '').slice(0, 16))}</span>`
-    + (r.finished_jpg ? ` <span class="ok">fertig ✓${r.finished_by.length ? ' ' + r.finished_by.map(t => TOOL_NAME[t]).join(', ') : ''}</span>` : '') + '</div>'
+    + (r.finished_jpg ? ` <span class="ok">fertig ✓${r.finished_by.length ? ' ' + r.finished_by.map(t => TOOL_NAME[t]).join(', ') : ''}</span>` : '')
+    + (r.outdated ? ' <span class="warn" title="Der ursprüngliche Stapel ist neuer – dort noch einmal „Bänder/Gradient …“ wählen">veraltet</span>' : '') + '</div>'
     + `<div class="row"><button class="btn${r.finished_jpg ? '' : ' primary'}" data-a="finish" data-rel="${esc(r.id)}"${galCanFinish(tool) && !busy ? '' : ' disabled'}>${r.finished_jpg ? 'Neu entwickeln' : 'Fertig entwickeln'}</button>`
+    + (r.flattened ? '' : `<button class="btn" data-a="sky" data-rel="${esc(r.id)}"${busy ? ' disabled' : ''} title="Schräge Bänder (Dunst) und Aufhellung (Stadtlicht) vom Himmel abziehen, Nebel bleiben geschützt – als neuer Stapel daneben">Bänder/Gradient …</button>`)
     + (r.finished_jpg ? `<button class="btn" data-a="view" data-rel="${esc(r.finished_jpg)}">Ansehen</button>` : '')
     + `<button class="btn" data-a="open" data-rel="${esc(r.id)}" title="Gestapeltes Bild in ${esc(name || 'einem Programm')} öffnen – zum Weiterbearbeiten von Hand">Öffnen …</button></div></div>`).join('');
   const onCard = galCounts(sm.on_card), lost = galCounts(sm.not_found), own = GAL.root === 'studio';   // nachladen geht nur in die Ablage dieses Studios
@@ -1545,8 +1619,8 @@ function renderGalFlow() {
         : dk && dk.fits ? `<div class="hint"><span class="ok">✓</span> ${esc(dk.text)}</div>` : '')
     + (lost ? `<div class="hint">Nicht auf der Karte gefunden: ${lost} (gelöscht oder andere Karte).${own && !onCard ? ` <button class="x" data-a="fetch"${busy ? ' disabled' : ''}>Nochmal suchen</button>` : ''}</div>` : '')
     + (sm.hints.length ? `<ul>${sm.hints.map(h => `<li>${esc(h)}</li>`).join('')}</ul>` : '') + check
-    + `<div class="row"><button class="btn${ck ? '' : ' primary'}" data-a="check"${busy ? ' disabled' : ''}>${ck ? 'Neu prüfen' : 'Lights prüfen'}</button>`
-    + (odd ? `<button class="btn primary" data-a="cull">${odd} aussortieren</button><button class="btn" data-a="showodd">zeigen</button>` : '') + '</div></div>'
+    + `<div class="row">${ck ? `<button class="btn${odd ? ' primary' : ''}" data-a="select"${busy ? ' disabled' : ''} title="Bilder durchblättern, Wolken und Messwerte ansehen, aussortieren und zurücklegen">${odd ? `${odd} auslesen …` : 'Auslese ansehen …'}</button>` : ''}`
+    + `<button class="btn${ck ? '' : ' primary'}" data-a="check"${busy ? ' disabled' : ''}>${ck ? 'Neu prüfen' : 'Lights prüfen'}</button></div></div>`
     + `<div class="fstep${sm.results.some(r => /^(ergebnis|wbpp)_/.test(r.name)) ? ' done' : ''}"><div class="fhead"><span class="fnum">2</span><b>Stapeln</b></div>`
     + `<div class="hint">${tool === 'pixinsight' ? (GAL.info.wbpp
         ? `WBPP kalibriert mit ${calText}, debayert, bewertet und gewichtet die Lights, richtet aus, normalisiert lokal und stapelt ${sm.lights_raw} RAW-Lights (≈ ${est} min, PixInsight ohne Oberfläche). Die Zwischenbilder werden danach gelöscht.`
@@ -1575,16 +1649,7 @@ $('#galFlow').addEventListener('click', async e => {
   if (a === 'tool') { store.set('galTool', b.dataset.tool); renderGalFlow(); renderGalBar(); }
   else if (a === 'rcfg') { GAL.rcfg = !GAL.rcfg; renderGalRcfg(); }
   else if (a === 'check') { if (await apiJson('/api/gallery/check', {session: sm.session})) GAL.jobSeen = null; }
-  else if (a === 'cull') {
-    const rels = sm.check.suggest;
-    if (confirm(`${rels.length} auffällige Lights nach „verworfen“ verschieben? (Zurücklegen geht in der Gruppe „Aussortiert“.)`)
-        && await apiJson('/api/gallery/cull', {rels})) { toast(`${rels.length} Lights aussortiert`); loadGallery(true); }
-  }
-  else if (a === 'showodd') {
-    GAL.group = 'lights'; GAL.sel = new Set(sm.check.suggest); renderGalNav(); await loadGalItems();
-    GAL.sel = new Set(sm.check.suggest.filter(r => GAL.items.some(i => i.id === r))); renderGalItems();
-    toast('Die auffälligen Lights sind ausgewählt');
-  }
+  else if (a === 'select') ausOpen(sm.session);
   else if (a === 'fetch') { GAL.ask = null; renderGalFlow(); if (await apiJson('/api/gallery/fetch', {session: sm.session})) GAL.jobSeen = null; }
   else if (a === 'stack' && galMissing(galTool()).length) { GAL.ask = sm.session; renderGalFlow(); }    // erst fragen
   else if (a === 'need') wizFor(sm.dark.need, sm.session);
@@ -1604,6 +1669,7 @@ $('#galFlow').addEventListener('click', async e => {
     if (j) toast(`Siril-Skript: ${j.siril.script} – in Siril: Skripte → Skript ausführen`);
   }
   else if (a === 'finish') galFinish(b.dataset.rel);
+  else if (a === 'sky') skyOpen(b.dataset.rel);
   else if (a === 'view') galView(b.dataset.rel, '');
   else if (a === 'open') {
     const t = GAL.info.tools.find(x => x.id === galTool()) || GAL.info.tools.find(x => ['pixinsight', 'siril'].includes(x.id));
@@ -1690,6 +1756,11 @@ function renderGalJob() {                               // laufender oder zuletz
     if (!j.error && j.kind === 'finish' && j.result) galView(j.result, 'Fertig entwickelt');
     if (!j.error) toast(`✔︎ ${j.label} fertig`);
   }
+  if (SKY.then && j.started === SKY.then.started && !j.active) {      // „danach gleich entwickeln“
+    const t = SKY.then.tool;
+    SKY.then = null;
+    if (!j.error && j.result) galFinish(j.result, t);
+  }
   const changed = GAL.jobSeen !== key;                   // eben gestartet: Knöpfe sperren
   GAL.jobSeen = key;
   const n = j.steps.length, pct = n ? Math.min(100, ((Math.max(j.index, 1) - 1) + j.percent / 100) / n * 100) : j.percent;
@@ -1703,9 +1774,12 @@ function renderGalJob() {                               // laufender oder zuletz
   else box.innerHTML = `<b>✔︎ ${esc(j.label)}</b>${where}`
     + (j.loaded ? ` – ${j.loaded} Bild${j.loaded === 1 ? '' : 'er'} einsortiert` : '')
     + (j.check ? ` – ${j.check.main} im Hauptfeld, ${j.check.suggest} auffällig` : '')
+    + (j.check && j.check.suggest && GAL.root === j.root && GAL.summary && GAL.summary.session === j.session && !(GAL.summary.check || {}).decided ? ' <button class="btn primary" data-a="select">Auslesen …</button>' : '')
     + (j.result ? ` – ${esc(j.result.split('/').pop())}` : '') + (j.freed ? ` · ${fmtSize(j.freed)} Zwischenbilder gelöscht` : '')
     + (j.started && j.finished ? ` · ${fmtDur(j.finished - j.started)}` : '')
     + (j.kind === 'stack' && j.result ? ` <button class="btn primary" data-a="finish" data-rel="${esc(j.result)}" data-tool="${esc(j.tool || '')}">${esc(ACT(j.tool))} entwickeln</button>` : '')
+    + (j.sky ? ` · Schwankung des Himmels ${fmtAdu(j.sky.before)} → ${fmtAdu(j.sky.after)} ADU` : '')
+    + (j.kind === 'sky' && j.result && galCanFinish(galTool()) ? ` <button class="btn primary" data-a="finish" data-rel="${esc(j.result)}" data-tool="${esc(galTool())}">${esc(ACT(galTool()))} entwickeln</button>` : '')
     + (j.kind === 'finish' && j.result ? ` <button class="btn" data-a="view" data-rel="${esc(j.result)}">Ansehen</button>` : '')
     + (j.warnings && j.warnings.length ? `<div class="hint"><span class="warn">⚠︎ ${esc(j.warnings.join(' · '))}</span></div>` : '');
   renderGalBar();
@@ -1716,8 +1790,329 @@ $('#galJob').addEventListener('click', e => {
   const b = e.target.closest('button[data-a]');
   if (!b) return;
   if (b.dataset.a === 'finish') galFinish(b.dataset.rel, b.dataset.tool);
+  else if (b.dataset.a === 'select') ausOpen(GAL.summary.session);
   else galView(b.dataset.rel, 'Fertig entwickelt');
 });
+
+// ---------- Lights auslesen (auslese.py): durchblättern, Messwerte im Verlauf, aussortieren und zurücklegen
+const AUS = {d: null, out: new Set(), cur: 0, level: null, timer: null, seq: 0, img: {}};
+const num = (v, n) => v === null || v === undefined ? '–' : v.toLocaleString('de-DE', {minimumFractionDigits: n, maximumFractionDigits: n});
+const ausLoss = f => f.light === null ? null : 1 - f.light;
+const ausUrl = f => `/api/gallery/thumb?root=${enc(AUS.root)}&rel=${enc(f.preview)}&size=1000`;
+async function ausOpen(session) {
+  const seq = ++AUS.seq;
+  let d;
+  try { d = await (await fetch(`/api/gallery/selection?root=${enc(GAL.root)}&session=${enc(session)}`, {cache: 'no-store'})).json(); } catch (e) { d = {error: '6D Studio ist nicht erreichbar'}; }
+  if (seq !== AUS.seq) return;
+  if (d.error || !d.frames.length) return toast(d.error || 'Keine Lights mehr da – neu prüfen');
+  Object.assign(AUS, {d, img: {}, root: GAL.root, level: d.decided ? null : d.level});
+  // Beim ersten Mal der Vorschlag, danach der Stand auf der Platte
+  AUS.out = new Set(d.frames.filter(f => !f.here || (!d.decided && f.why[d.level].length)).map(f => f.name));
+  AUS.cur = Math.max(0, d.frames.findIndex(f => AUS.out.has(f.name)));
+  $('#ausName').textContent = `${session} · ${d.frames.length} Bilder`;
+  $('#ausPic').style.cssText = 'aspect-ratio:3/2;width:min(100%, calc((100vh - 470px) * 1.5));min-width:min(100%, 420px)';
+  $('#ausView').hidden = false;
+  $('#ausView').scrollTop = 0;
+  ausRender();
+  ausPreload(seq);
+}
+function ausClose() { ausStop(); AUS.seq++; AUS.d = null; AUS.img = {}; $('#ausView').hidden = true; }
+async function ausPreload(seq) {                        // drei zugleich, beim gezeigten Bild beginnend – dann läuft „Abspielen“ flüssig
+  const fr = AUS.d.frames, order = fr.map((_, i) => (AUS.cur + i) % fr.length);
+  let done = 0;
+  const work = async () => {
+    while (order.length && seq === AUS.seq) {
+      const i = order.shift(), im = new Image();
+      im.src = ausUrl(fr[i]);
+      try { await im.decode(); } catch (e) {}
+      if (seq !== AUS.seq) return;
+      AUS.img[i] = im;                                  // festhalten, sonst verwirft der Browser das entpackte Bild
+      $('#ausLoad').textContent = ++done < fr.length ? `Vorschau ${done}/${fr.length}` : '';
+    }
+  };
+  await Promise.all([work(), work(), work()]);
+}
+function ausShow() {                                    // Bild, Wolkenraster, Beschriftung
+  const f = AUS.d.frames[AUS.cur], out = AUS.out.has(f.name), [rows, cols] = AUS.d.grid, c = $('#ausMap'), g = c.getContext('2d');
+  const url = ausUrl(f), img = $('#ausImg');
+  if (img.getAttribute('src') !== url) img.src = url;
+  c.width = cols; c.height = rows;
+  if (f.map && $('#ausMark').checked) [...f.map].forEach((v, i) => {
+    if (v === '0') return;
+    g.fillStyle = v === 'd' ? 'rgba(63,131,240,.55)' : `rgba(248,81,73,${0.10 + 0.045 * +v})`;
+    g.fillRect(i % cols, Math.floor(i / cols), 1, 1);
+  });
+  const why = f.why[AUS.level || AUS.d.level];
+  $('#ausBadge').innerHTML = `<b class="${out ? 'out' : 'in'}">${out ? '✕ wird aussortiert' : '✓ bleibt'}</b><span>Bild ${AUS.cur + 1}/${AUS.d.frames.length}${f.clock ? ' · ' + esc(f.clock) : ''}</span>${why.length ? `<span>${esc(why.join(' · '))}</span>` : ''}`;
+  $('#ausToggle').textContent = out ? 'Dieses Bild behalten' : 'Dieses Bild aussortieren';
+}
+function ausRender() {
+  const d = AUS.d, fr = d.frames, kept = fr.filter(f => !AUS.out.has(f.name)), away = fr.filter(f => f.here && AUS.out.has(f.name)).length, back = fr.filter(f => !f.here && !AUS.out.has(f.name)).length;
+  $('#ausLevels').innerHTML = Object.keys(d.levels).map(l => `<button class="btn${l === AUS.level ? ' on' : ''}" data-level="${l}" title="Wolken bis ${Math.round(d.levels[l].clouds * 100)} % des Bilds, Sterne bis ${Math.round(100 - d.levels[l].light * 100)} % schwächer, FWHM bis ${num(d.levels[l].fwhm, 2)}× des Üblichen">${l} <span class="hint">${fr.filter(f => f.why[l].length).length} raus</span></button>`).join('')
+    + (AUS.level ? '' : '<span class="hint">von Hand gewählt</span>');
+  const sec = kept.reduce((s, f) => s + (f.exposure || 0), 0);
+  $('#ausSum').innerHTML = `<b>${kept.length} von ${fr.length} bleiben</b>${sec ? ` · ${fmtDur(sec)} Belichtung` : ''}`
+    + `<span class="hint">${away ? ` · ${away} nach verworfen/ (gelöscht wird nichts)` : ''}${back ? ` · ${back} kommen zurück` : ''}</span>`;
+  $('#ausGo').textContent = back ? 'Übernehmen' : away ? `${away} aussortieren` : 'So lassen';
+  $('#ausGo').disabled = !kept.length;
+  ausShow();
+  ausDraw();
+  $('#ausTable').innerHTML = '<table class="mini"><tr><th></th><th>Bild</th><th>Zeit</th><th>Wolken</th><th>Sterne schwächer</th><th>FWHM</th><th>Sternform</th><th>Himmel</th><th>Auffällig</th></tr>'
+    + fr.map((f, i) => `<tr data-i="${i}"><td>${AUS.out.has(f.name) ? '✕' : '✓'}</td><td>${i + 1}</td><td>${esc(f.clock)}</td><td>${pct(f.clouds)}</td><td>${pct(ausLoss(f))}</td><td>${num(f.fwhm, 2)}</td><td>${num(f.elong, 2)}</td><td>${num(f.sky, 0)}</td><td class="why">${esc(f.why[AUS.level || d.level].join(' · '))}</td></tr>`).join('') + '</table>';
+}
+function ausDraw() {                                    // drei Zeilen über derselben Zeitachse, eine Skala je Zeile
+  const d = AUS.d, fr = d.frames, n = fr.length, lim = d.levels[AUS.level || d.level], L = 92, R = 44, H = 38, GAP = 9;
+  const W = Math.max(420, $('#ausChart').clientWidth || 1100), step = (W - L - R) / n, bw = Math.max(1, Math.min(24, step - 2)), x = i => L + i * step + (step - bw) / 2;
+  const fw = fr.map(f => f.fwhm).filter(Boolean).sort((a, b) => a - b), usual = fw[Math.floor(fw.length / 2)] || 1;
+  const rows = [['Wolken', f => f.clouds, 1, lim.clouds, pct], ['Lichtverlust', ausLoss, Math.max(0.5, ...fr.map(f => ausLoss(f) || 0)), 1 - lim.light, pct],
+    ['FWHM (px)', f => f.fwhm, Math.max(lim.fwhm * usual * 1.15, Math.min(fw[fw.length - 1] || 1, usual * 3)), lim.fwhm * usual, v => num(v, 1)]];
+  let y = 4, s = '';
+  AUS.x = {L, step, W};
+  for (const [name, val, max, limit, fmt] of rows) {
+    const base = y + H, bars = {in: '', out: ''};
+    fr.forEach((f, i) => {
+      const v = val(f);
+      if (v === null || v === undefined) return;
+      const h = Math.max(v > 0 ? 1 : 0, Math.min(1, v / max) * H), r = Math.min(3, bw / 2, h);
+      if (h) bars[AUS.out.has(f.name) ? 'out' : 'in'] += `M${x(i).toFixed(1)} ${base}v${-(h - r)}q0 ${-r} ${r} ${-r}h${(bw - 2 * r).toFixed(1)}q${r} 0 ${r} ${r}v${h - r}z`;
+    });
+    const ly = base - Math.min(1, limit / max) * H;
+    s += `<text x="0" y="${base - H / 2 + 4}">${name}</text><path class="in" d="${bars.in}"/><path class="out" d="${bars.out}"/><line class="base" x1="${L}" x2="${W - R}" y1="${base}" y2="${base}"/>`
+      + `<line class="lim" x1="${L}" x2="${W - R}" y1="${ly}" y2="${ly}"/><text x="${W - R + 5}" y="${ly + 4}">${fmt(limit)}</text>`;
+    y = base + GAP;
+  }
+  const m = Math.min(3, bw / 2);
+  s += `<path class="x" d="${fr.map((f, i) => AUS.out.has(f.name) ? `M${(x(i) + bw / 2 - m).toFixed(1)} ${y}l${2 * m} ${2 * m}m0 ${-2 * m}l${-2 * m} ${2 * m}` : '').join('')}"/>`;
+  y += 10;
+  const every = Math.max(1, Math.ceil(34 / step)), hhmm = f => f.clock.slice(0, 5);
+  if (n > 1) for (const i of [0, Math.floor((n - 1) / 2), n - 1]) s += `<text x="${x(i) + bw / 2}" y="${y + 11}" text-anchor="${i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}">${every && hhmm(fr[i]) ? hhmm(fr[i]) : i + 1}</text>`;
+  $('#ausChart').innerHTML = `<svg viewBox="0 0 ${W} ${y + 15}" height="${y + 15}" tabindex="0" role="img" aria-label="Messwerte je Bild: Wolken, Lichtverlust der Sterne, FWHM – Werte auch in der Tabelle darunter">`
+    + `<rect class="cur" x="${L + AUS.cur * step - 0.5}" y="0" width="${step + 1}" height="${y}" rx="3"/>${s}</svg>`
+    + '<div class="hint skyopts"><span class="auskey"><i style="background:#3f83f0"></i>bleibt</span><span class="auskey"><i style="background:var(--err)"></i>✕ wird aussortiert</span><span>hoch = schlecht, gestrichelt: Grenze der gewählten Strenge</span></div><div class="austip" hidden></div>';
+}
+function ausSet(i) { AUS.cur = (i + AUS.d.frames.length) % AUS.d.frames.length; ausShow(); const r = $('#ausChart .cur'); if (r) r.setAttribute('x', AUS.x.L + AUS.cur * AUS.x.step - 0.5); }
+function ausStep(by) {
+  const fr = AUS.d.frames, only = $('#ausOnly').checked;
+  let i = AUS.cur;
+  for (let k = 0; k < fr.length; k++) { i = (i + by + fr.length) % fr.length; if (!only || !AUS.out.has(fr[i].name)) break; }
+  ausSet(i);
+}
+function ausStop() { clearInterval(AUS.timer); AUS.timer = null; $('#ausPlay').textContent = '▶︎ Abspielen'; }
+function ausPlay() {
+  if (AUS.timer) return ausStop();
+  AUS.timer = setInterval(() => { if (AUS.img[AUS.cur]) ausStep(1); }, 220);      // auf noch nicht geladene Bilder warten
+  $('#ausPlay').textContent = '❚❚ Anhalten';
+}
+function ausToggle() { const n = AUS.d.frames[AUS.cur].name; if (!AUS.out.delete(n)) AUS.out.add(n); AUS.level = null; ausRender(); }
+function ausAt(e) { const b = $('#ausChart svg').getBoundingClientRect(), i = Math.floor(((e.clientX - b.left) * AUS.x.W / b.width - AUS.x.L) / AUS.x.step); return i >= 0 && i < AUS.d.frames.length ? i : -1; }
+function ausKey(e) {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key;
+  if (k === 'Escape') ausClose();
+  else if (k === 'ArrowLeft') { ausStop(); ausStep(-1); }
+  else if (k === 'ArrowRight') { ausStop(); ausStep(1); }
+  else if (k === ' ' || k === 'x' || k === 'X') { if (k === ' ' && e.target.matches('button, input, summary')) return; ausToggle(); }
+  else if (k === 'p' || k === 'P') ausPlay();
+  else return;
+  e.preventDefault();
+}
+$('#ausChart').addEventListener('click', e => {
+  const i = e.target.closest('svg') ? ausAt(e) : -1;
+  if (i < 0) return;
+  ausStop();
+  if (e.shiftKey) {                                     // Wolkenband in einem Zug: alle bis hier wie das gezeigte Bild
+    const fr = AUS.d.frames, out = AUS.out.has(fr[AUS.cur].name);
+    for (let k = Math.min(i, AUS.cur); k <= Math.max(i, AUS.cur); k++) if (out) AUS.out.add(fr[k].name); else AUS.out.delete(fr[k].name);
+    AUS.level = null; AUS.cur = i;
+    ausRender();
+  } else ausSet(i);
+});
+$('#ausChart').addEventListener('pointermove', e => {
+  const tip = $('#ausChart .austip'), i = e.target.closest('svg') ? ausAt(e) : -1;
+  if (!tip) return;
+  tip.hidden = i < 0;
+  if (i < 0) return;
+  const f = AUS.d.frames[i], b = $('#ausChart').getBoundingClientRect(), x = e.clientX - b.left;
+  tip.innerHTML = `<b>Bild ${i + 1}</b> ${esc(f.clock)} · ${AUS.out.has(f.name) ? '✕ wird aussortiert' : '✓ bleibt'}<br><b>${pct(f.clouds)}</b> Wolken · Sterne <b>${pct(ausLoss(f))}</b> schwächer · <b>${num(f.fwhm, 2)}</b> px FWHM`
+    + (f.dark > 0.005 ? ` · <b>${pct(f.dark)}</b> verdeckt` : '');
+  tip.style.top = '-46px';
+  tip.style.left = `${Math.min(Math.max(0, x - 90), b.width - tip.offsetWidth)}px`;
+});
+$('#ausChart').addEventListener('pointerleave', () => { const t = $('#ausChart .austip'); if (t) t.hidden = true; });
+$('#ausTable').addEventListener('click', e => { const r = e.target.closest('tr[data-i]'); if (r) { ausStop(); ausSet(+r.dataset.i); } });
+$('#ausLevels').addEventListener('click', e => {
+  const b = e.target.closest('button[data-level]');
+  if (!b) return;
+  AUS.level = b.dataset.level;
+  AUS.out = new Set(AUS.d.frames.filter(f => f.why[AUS.level].length).map(f => f.name));
+  ausRender();
+});
+$('#ausPrev').onclick = () => { ausStop(); ausStep(-1); };
+$('#ausNext').onclick = () => { ausStop(); ausStep(1); };
+$('#ausPlay').onclick = ausPlay;
+$('#ausToggle').onclick = ausToggle;
+$('#ausMark').onchange = ausShow;
+$('#ausClose').onclick = $('#ausCancel').onclick = ausClose;
+window.addEventListener('resize', () => { if (AUS.d) ausDraw(); });
+$('#ausGo').onclick = async () => {
+  $('#ausGo').disabled = true;
+  const j = await apiJson('/api/gallery/select', {session: AUS.d.session, reject: [...AUS.out]});
+  if (!j) { $('#ausGo').disabled = false; return; }
+  toast(`${j.kept} Lights bleiben${j.out ? `, ${j.out} aussortiert` : ''}${j.back ? `, ${j.back} zurückgelegt` : ''}`, 'info');
+  ausClose();
+  GAL.sel.clear();
+  loadGallery(true);
+};
+
+// ---------- Bänder und Gradient entfernen (himmel.py): Nebel einkreisen, Ergebnis ansehen, starten
+const fmtAdu = v => v.toLocaleString('de-DE', {maximumFractionDigits: v < 0.1 ? 3 : 2});
+const SKY = {d: null, regions: [], sel: -1, view: 'before', after: null, drag: null, seq: 0, then: null};
+const SKY_TEXT = {
+  fein: 'Für Bänder und Flecken, wie sie ziehender Dunst macht. Nimmt am meisten weg – auch schwachen Nebel, der nicht eingekreist ist.',
+  breit: 'Für weiche, breite Bänder. Schmale Streifen bleiben, dafür ist schwacher Nebel außerhalb der Ellipsen sicherer.',
+  gradient: 'Nur die gleichmäßige Aufhellung durch Stadtlicht oder Mond. Richtig für die Milchstraße und für Nebel, die das ganze Bild füllen.'};
+const skyNum = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+async function skyOpen(rel) {
+  const seq = ++SKY.seq;
+  Object.assign(SKY, {d: null, regions: [], sel: -1, view: 'before', after: null, drag: null});
+  $('#skyImg').removeAttribute('src');
+  $('#skyView').hidden = false;
+  skyRender();
+  skyBusy('Lese Stapel und suche Nebel …');
+  let d;
+  try { d = await (await fetch(`/api/gallery/sky?root=${enc(GAL.root)}&rel=${enc(rel)}`, {cache: 'no-store'})).json(); } catch (e) { d = {error: '6D Studio ist nicht erreichbar'}; }
+  if (seq !== SKY.seq) return;                          // inzwischen geschlossen
+  if (d.error) { skyClose(); return toast(d.error); }
+  SKY.d = d;
+  SKY.regions = d.regions.map(r => ({...r}));
+  SKY.mode = d.mode;
+  $('#skyPattern').checked = d.pattern;
+  $('#skyThen').checked = store.get('skyThen', true);
+  $('#skyImg').src = 'data:image/png;base64,' + d.png;
+  skyBusy('');
+  skyRender();
+}
+function skyClose() { SKY.seq++; SKY.d = null; $('#skyView').hidden = true; }
+function skyBusy(text) { $('#skyBusy').textContent = text; $('#skyBusy').hidden = !text; }
+function skyRender() {
+  const d = SKY.d, tool = galTool(), can = galCanFinish(tool);
+  for (const id of ['skyBefore', 'skyAfter', 'skySuggest', 'skyClear', 'skyGo']) $('#' + id).disabled = !d;
+  $('#skyBefore').classList.toggle('on', SKY.view === 'before');
+  $('#skyAfter').classList.toggle('on', SKY.view === 'after');
+  $('#skyThenRow').hidden = !can;
+  $('#skyThenText').textContent = can ? `Danach gleich ${ACT(tool).replace(/^./, c => c.toLowerCase())} entwickeln` : '';
+  if (!d) { $('#skyName').textContent = ''; $('#skySvg').innerHTML = $('#skyModes').innerHTML = $('#skyModeText').innerHTML = $('#skyInfo').textContent = ''; return; }
+  $('#skyPic').style.cssText = `aspect-ratio:${d.width}/${d.height};width:min(100%, calc((100vh - 330px) * ${(d.width / d.height).toFixed(4)}))`;
+  $('#skyName').textContent = galShort({name: d.rel.split('/').pop().replace(/\.[^.]+$/, '')});
+  $('#skyModes').innerHTML = '<span class="lbl">Entfernen</span>' + Object.entries(d.modes).map(([k, t]) =>
+    `<button class="btn${k === SKY.mode ? ' on' : ''}" data-mode="${k}">${k === 'gradient' ? esc(t) : 'Gradient und ' + esc(t)}</button>`).join('');
+  $('#skyModeText').innerHTML = esc(SKY_TEXT[SKY.mode])
+    + (d.wide && SKY.mode !== 'gradient' ? ` <span class="warn">⚠︎ ${Math.round(d.focal)} mm Brennweite: Ist die Milchstraße im Bild, geht sie so mit weg – dann „nur Gradient“.</span>` : '')
+    + (!d.focal && SKY.mode !== 'gradient' ? ' Ist die Milchstraße im Bild, nimm „nur Gradient“ – sonst geht sie mit weg.' : '');
+  $('#skyInfo').textContent = `${SKY.regions.length} Bereich${SKY.regions.length === 1 ? '' : 'e'} geschützt${d.saved ? ' · Einstellungen vom letzten Mal' : ''}`
+    + ` · Original bleibt, Ergebnis: ${d.dest}${d.exists ? ' (ersetzt die vorhandene Fassung)' : ''}`;
+  skyDraw();
+}
+function skyDraw() {
+  const W = SKY.d.width, H = SKY.d.height, svg = $('#skySvg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.innerHTML = SKY.regions.map((r, i) => {
+    const cx = r.x * W, cy = r.y * H, rx = r.rx * W, ry = r.ry * H, on = i === SKY.sel;
+    const kx = skyNum(cx + rx * Math.SQRT1_2, 8, W - 8), ky = skyNum(cy + ry * Math.SQRT1_2, 8, H - 8), ty = skyNum(cy - ry * Math.SQRT1_2, 11, H - 11);
+    return `<g data-i="${i}"${on ? ' class="on"' : ''}><ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}"/>`
+      + (on ? `<circle class="knob" data-size cx="${kx}" cy="${ky}" r="6"/><g class="del" data-del transform="translate(${skyNum(kx, 11, W - 11)} ${ty})"><circle r="9"/><path d="M-3.5-3.5 3.5 3.5M3.5-3.5-3.5 3.5"/></g>` : '') + '</g>';
+  }).join('');
+}
+function skyChanged() {                                 // Bereiche oder Einstellung anders: Ergebnis gilt nicht mehr
+  SKY.after = null;
+  skyRender();
+  if (SKY.view === 'after') skyPreview();
+}
+async function skyPreview() {
+  const seq = ++SKY.seq, d = SKY.d;
+  SKY.view = 'after';
+  skyRender();
+  if (!SKY.after) {
+    skyBusy('Rechne Vorschau …');
+    const j = await apiJson('/api/gallery/sky/preview', {rel: d.rel, regions: SKY.regions, mode: SKY.mode});
+    if (seq !== SKY.seq) return;                        // schon wieder geändert
+    skyBusy('');
+    if (!j) { skyBefore(); return; }
+    SKY.after = 'data:image/png;base64,' + j.png;
+  }
+  $('#skyImg').src = SKY.after;
+}
+function skyBefore() {
+  SKY.seq++;
+  SKY.view = 'before';
+  skyBusy('');
+  $('#skyImg').src = 'data:image/png;base64,' + SKY.d.png;
+  skyRender();
+}
+function skyDelete(i) {
+  if (!SKY.regions[i]) return;
+  SKY.regions.splice(i, 1);
+  SKY.sel = -1;
+  skyChanged();
+}
+const skyPos = e => { const b = $('#skySvg').getBoundingClientRect(); return [skyNum((e.clientX - b.left) / b.width, 0, 1), skyNum((e.clientY - b.top) / b.height, 0, 1)]; };
+$('#skySvg').addEventListener('pointerdown', e => {
+  if (!SKY.d || e.button) return;
+  e.preventDefault();
+  const g = e.target.closest('[data-i]'), [x, y] = skyPos(e);
+  if (e.target.closest('[data-del]')) return skyDelete(+g.dataset.i);
+  $('#skySvg').setPointerCapture(e.pointerId);
+  if (g) {
+    SKY.sel = +g.dataset.i;
+    const r = SKY.regions[SKY.sel];
+    SKY.drag = e.target.closest('[data-size]') ? {type: 'size'} : {type: 'move', dx: r.x - x, dy: r.y - y};
+  } else { SKY.sel = -1; SKY.drag = {type: 'new', x, y}; }
+  skyDraw();
+});
+$('#skySvg').addEventListener('pointermove', e => {
+  const d = SKY.drag;
+  if (!d || !SKY.d) return;
+  const [x, y] = skyPos(e);
+  if (d.type === 'new') {
+    const r = {x: (x + d.x) / 2, y: (y + d.y) / 2, rx: Math.abs(x - d.x) / 2, ry: Math.abs(y - d.y) / 2};
+    if (r.rx < 0.006 || r.ry < 0.006) return;           // nur ein Klick
+    if (!d.made) { SKY.regions.push(r); SKY.sel = SKY.regions.length - 1; d.made = true; } else SKY.regions[SKY.sel] = r;
+  } else {
+    const r = SKY.regions[SKY.sel];
+    if (d.type === 'move') { r.x = skyNum(x + d.dx, 0, 1); r.y = skyNum(y + d.dy, 0, 1); }
+    else { r.rx = Math.max(0.006, Math.abs(x - r.x) * Math.SQRT2); r.ry = Math.max(0.006, Math.abs(y - r.y) * Math.SQRT2); }
+  }
+  d.moved = true;
+  skyDraw();
+});
+for (const t of ['pointerup', 'pointercancel']) $('#skySvg').addEventListener(t, () => {
+  const d = SKY.drag;
+  SKY.drag = null;
+  if (d && d.moved && SKY.d) skyChanged();
+});
+$('#skyModes').addEventListener('click', e => {
+  const b = e.target.closest('button[data-mode]');
+  if (b && b.dataset.mode !== SKY.mode) { SKY.mode = b.dataset.mode; skyChanged(); }
+});
+$('#skyBefore').onclick = skyBefore;
+$('#skyAfter').onclick = skyPreview;
+$('#skyClose').onclick = $('#skyCancel').onclick = skyClose;
+$('#skySuggest').onclick = () => {
+  SKY.regions = SKY.d.suggested.map(r => ({...r})); SKY.sel = -1;
+  if (!SKY.regions.length) toast('Keine Nebel gefunden – selbst einkreisen, wenn welche im Bild sind', 'info');
+  skyChanged();
+};
+$('#skyClear').onclick = () => { SKY.regions = []; SKY.sel = -1; skyChanged(); };
+$('#skyThen').onchange = e => store.set('skyThen', e.target.checked);
+$('#skyGo').onclick = async () => {
+  const tool = galTool(), then = $('#skyThen').checked && galCanFinish(tool);
+  $('#skyGo').disabled = true;
+  const j = await apiJson('/api/gallery/sky', {rel: SKY.d.rel, regions: SKY.regions, mode: SKY.mode, pattern: $('#skyPattern').checked});
+  if (!j) { $('#skyGo').disabled = false; return; }
+  SKY.then = then ? {started: j.started, tool} : null;
+  GAL.jobSeen = `${j.started}|true`;
+  skyClose();
+};
 
 // ---------- Auswahl und Aktionen der Leiste
 $('#galGrid').addEventListener('click', e => {
@@ -1989,6 +2384,12 @@ $('#nightBtn').onclick = () => setNight(!document.body.classList.contains('night
 setNight(store.get('night', false));
 
 document.addEventListener('keydown', e => {
+  if (!$('#ausView').hidden) return ausKey(e);
+  if (!$('#skyView').hidden && $('#galViewer').hidden) {       // Ansicht „Bänder und Gradient entfernen“ offen
+    if (e.key === 'Escape') skyClose();
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && SKY.sel >= 0) { e.preventDefault(); skyDelete(SKY.sel); }
+    return;
+  }
   if (e.target.matches('input, select, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key;
   const zoomed = S && S.liveview.on && S.liveview.zoom > 1;

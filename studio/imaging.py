@@ -318,7 +318,8 @@ def read_xisf_header(path):
     info = {"width": geometry[0], "height": geometry[1], "channels": geometry[2] if len(geometry) > 2 else 1,
             "format": image.get("sampleFormat", "Float32"), "location": image.get("location", ""),
             "compression": image.get("compression"), "storage": image.get("pixelStorage", "Planar"),
-            "byteorder": image.get("byteOrder", "little"), "color": image.get("colorSpace", "Gray")}
+            "byteorder": image.get("byteOrder", "little"), "color": image.get("colorSpace", "Gray"),
+            "checksum": image.get("checksum")}
     return header, info
 
 
