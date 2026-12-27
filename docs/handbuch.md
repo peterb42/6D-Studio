@@ -30,10 +30,12 @@ Formate, Entwicklung und das Protokoll der Kamera.
   - [Bildanalyse](#bildanalyse)
   - [Wie andere Programme live stacken](#wie-andere-programme-live-stacken)
 - **[6. Kalibrier-Bibliothek](#6-kalibrier-bibliothek)**
-  - [Automatische Auswahl der Masters](#automatische-auswahl-der-masters)
+  - [Was zu welchen Lights passt](#was-zu-welchen-lights-passt)
+  - [Optik am Lichtabfall erkennen](#optik-am-lichtabfall-erkennen)
+  - [Karte und Verwaltung](#karte-und-verwaltung)
+- **[7. Kalibrierbilder aufnehmen](#7-kalibrierbilder-aufnehmen)**
   - [Geführt aufnehmen](#geführt-aufnehmen)
   - [So entstehen die Masters](#so-entstehen-die-masters)
-- **[7. Darkverwaltung](#7-darkverwaltung)**
 - **[8. Bildverwaltung](#8-bildverwaltung)**
   - [Quellen](#quellen)
   - [Ansehen und auswählen](#ansehen-und-auswählen)
@@ -101,11 +103,10 @@ gebaut für Nachtaufnahmen des Sternenhimmels:
 - **Livebild** mit 5×/10×-Lupe der Kamera, Schärfe-Messung am Stern, Fokusantrieb
 - **Bulb** Start/Stopp mit Timer, ISO/Blende/Zeit, automatischer Download
 - **Serien** für Stacking (Lights, Darks, Bias, Flats, Dark-Flats) mit Siril-gerechter Ablage
-- **Live-Stack** mit Dark-Optimierung, Ausrichtung auch bei Bildfelddrehung und **Bildanalyse** mit Empfehlungen
-- **Kalibrier-Bibliothek** (Bias, Darks, Flats, Dark-Flats) mit geführter Aufnahme und automatischer Auswahl passender
-  Masters
-- **Darkverwaltung:** Darks aller Nächte, zum Stapeln automatisch nach ISO, Zeit und Temperatur gewählt; fehlende nimmt
-  das Studio geführt auf
+- **Live-Stack** mit Ausrichtung auch bei Bildfelddrehung und **Bildanalyse** mit Empfehlungen; vorhandene Darks und Bias
+  bindet er von selbst ein, passende Flats bietet er an
+- **Kalibrier-Bibliothek:** Darks, Flats, Bias und Dark-Flats aller Nächte, zugeordnet allein nach den Daten der Bilder –
+  beim Stapeln wie im Live-Stack; was fehlt, nimmt das Studio geführt auf
 - **Auslese:** findet Lights mit Wolken, Tau, Dach oder Baum, unscharfen Sternen und falschem Ausschnitt, zeigt sie wie
   Blink und sortiert sie aus
 - **Bildverwaltung** für Sitzungen, Einzelaufnahmen und Live-Stacks: ansehen, aussortieren, übernehmen, in installierten
@@ -148,9 +149,11 @@ Die Oberfläche öffnet sich unter <http://127.0.0.1:8066> – immer mit dem **K
 ### Eine typische Nacht in Kürze
 
 1. Livebild an → Stern anklicken, Doppelklick (Lupe 10×), scharfstellen → Objektiv auf MF.
-2. Live-Stack starten → Light-Serie starten → zwischendurch auf „Live-Stack“ schauen, Bildanalyse lesen.
+2. Live-Stack starten → Light-Serie starten → **das erste Light ansehen: Sind die Sterne rund?** Striche heißen, die
+   Nachführung läuft nicht, und solche Lights lassen sich nicht stapeln. Danach zwischendurch auf „Live-Stack“ schauen,
+   Bildanalyse lesen. Vorhandene Darks sind gleich dabei; bietet er Flats an, genügt **Flats verwenden**.
 3. Direkt danach Darks über „Geführt aufnehmen …“ (gleiche Temperatur; entfällt, wenn die
-   [Darkverwaltung](#7-darkverwaltung) schon passende hat).
+   [Kalibrier-Bibliothek](#6-kalibrier-bibliothek) schon passende hat).
 4. Vor dem Abbauen Flats (Fokus und Blende nicht anfassen). Bias gern später zu Hause.
 5. Am nächsten Tag in **Bilder**: Lights prüfen und auslesen, stapeln, fertig entwickeln – auf dem Mac mit PixInsight
    oder Siril, oder mit PixInsight auf dem [Rechner](#was-wo-läuft).
@@ -174,8 +177,9 @@ wurde:
 | Kamera im WLAN nicht gefunden | Hotspot mit „Maximale Kompatibilität“ (die 6D kann nur 2,4 GHz)? An der Kamera die Fernsteuerung neu starten, dann `6d-fernsteuerung wlan`. EOS Utility und seinen Helfer in der Menüleiste beenden. |
 | Nach „Studio beenden“ keine Verbindung über WLAN | Normal: Die 6D beendet die Fernsteuerung beim Trennen. An der Kamera neu starten. |
 | Kamera löst nachts nicht aus | Objektivschalter auf MF – auf AF versucht die 6D bei jeder Auslösung scharfzustellen. |
-| Änderung am Studio nicht zu sehen | Oberfläche: Browser neu laden (Cmd+R). Server: `6d-fernsteuerung stop`, dann `studio`. |
+| Änderung am Studio nicht zu sehen, oder oben steht „Das Studio läuft noch mit der vorigen Fassung“ | Oberfläche: Browser neu laden (Cmd+R). Server: `6d-fernsteuerung stop`, dann `studio`. |
 | Live-Stack nach einem Neustart weg | Die Lights liegen auf dem Mac: **Nachstacken**. |
+| „In allen Lights sind die Sterne Striche“ oder „ließen sich nicht aneinander ausrichten“ | Die Nachführung lief nicht mit (oder: unscharf, bewölkt). Retten lässt sich das nicht – Bilder ansehen mit [Lights auslesen](#lights-auslesen). Die Kalibrierbilder der Sitzung bleiben brauchbar, also nicht löschen. |
 | Entrauschen auf talos dauert 6 Minuten statt 19 s | Ein anderes Programm belegt den Grafikspeicher, z. B. der Sprachmodell-Server: [Die Grafikkarte](#die-grafikkarte). |
 | `bind [::1]:5905: Address already in use` beim SSH-Tunnel | Der Tunnel läuft schon. `open vnc://localhost:5905` genügt: [Auf talos in PixInsight bearbeiten](#auf-talos-in-pixinsight-bearbeiten). |
 
@@ -200,14 +204,15 @@ Blende und Fokus. **Dark-Flats** sind Darks mit der Zeit der Flats.
 - **Bias** je benutzter ISO einmal zu Hause, hält lange.
 - **Darks** am Ende jeder Nacht mit der Zeit der Lights. Über die Zeit wächst so eine Bibliothek über viele Temperaturen,
   aus der die Auswahl für spätere Nächte das passende Dark nimmt; die Dark-Optimierung gleicht den Rest aus.
-- **Flats in jeder Nacht:** Staub wandert, und schon ein anderer Fokus ändert die Vignettierung.
+- **Flats in jeder Nacht:** Staub wandert, und schon ein anderer Fokus ändert die Vignettierung. Einmal je Optik genügt –
+  sie gelten für alle Objekte der Nacht.
 - **Dark-Flats** nur bei Flat-Zeiten ab etwa 1 s.
 
 **Temperatur bei DSLRs:** Das Wärmesignal verdoppelt sich grob alle ~6 °C. Die 6D schreibt eine Gehäusetemperatur
 (`CameraTemperature`) in die EXIF-Daten. Für eine **Dark-Bibliothek** sortiert man Darks nach ISO, Zeit und Temperatur
-(±2–3 °C) und nimmt passende Darks zu den Lights – das übernimmt die [Darkverwaltung](#7-darkverwaltung). Siril bietet für
-DSLRs außerdem **Dark-Optimierung** an, die das Master-Dark an das Rauschen der Lights anpasst. Das hilft, wenn die
-Temperatur nicht genau passt; der [Live-Stack](#5-live-stack) macht es genauso.
+(±2–3 °C) und nimmt passende Darks zu den Lights – das übernimmt die [Kalibrier-Bibliothek](#6-kalibrier-bibliothek).
+Siril bietet für DSLRs außerdem **Dark-Optimierung** an, die das Master-Dark an das Rauschen der Lights anpasst. Das hilft,
+wenn die Temperatur nicht genau passt; der [Live-Stack](#5-live-stack) macht es genauso.
 
 **Ausarbeitung:** am einfachsten im Studio ([Nachbearbeitung](#9-nachbearbeitung)). Von Hand in Siril: im Sitzungsordner das
 Skript `OSC_Preprocessing`; bei langen Serien vom Stativ Registrierung mit **Rotation** (Bildfelddrehung).
@@ -285,11 +290,11 @@ Nimmt eine Folge gleichartiger Bilder auf und legt sie Siril-gerecht ab (Karte *
 
 | Bildtyp | Moduswahlrad | Zeit | Download-Vorgabe |
 |---|---|---|---|
-| **Light** | B (Zeit im Studio) oder M (Zeit der Kamera) | wie eingestellt | an |
-| **Dark** | wie die Lights, Deckel drauf, Sucher abdecken | wie die Lights | aus |
-| **Bias** | M | Studio stellt die **kürzeste Zeit** (1/4000) ein | aus |
-| **Flat** | Av | Kamera bestimmt die Zeit; Fokus und Blende wie bei den Lights. Das Studio misst die Helligkeit jedes Flats und meldet beim ersten „gut“ oder „zu dunkel: +1…+2 EV“ (ideal 30–60 %). | aus |
-| **Dark-Flat** | M, Deckel drauf | Studio stellt ISO und Zeit der letzten Flats ein | aus |
+| **Light** | B (Zeit im Studio) oder M (Zeit der Kamera) | wie eingestellt | alles |
+| **Dark** | wie die Lights, Deckel drauf, Sucher abdecken | wie die Lights | nur RAW |
+| **Bias** | M | Studio stellt die **kürzeste Zeit** (1/4000) ein | nur RAW |
+| **Flat** | Av | Kamera bestimmt die Zeit; Fokus und Blende wie bei den Lights. Das Studio misst die Helligkeit jedes Flats und meldet beim ersten „gut“ oder „zu dunkel: +1…+2 EV“ (ideal 30–60 %). | nur RAW |
+| **Dark-Flat** | M, Deckel drauf | Studio stellt ISO und Zeit der letzten Flats ein | nur RAW |
 
 - Zwischen den Bildern wartet die Serie, bis die Kamera das Bild gemeldet hat (`ObjectAddedEx`), plus die **Pause**. So
   werden RAW und JPEG sicher dem richtigen Bild zugeordnet.
@@ -299,6 +304,8 @@ Nimmt eine Folge gleichartiger Bilder auf und legt sie Siril-gerecht ab (Karte *
   wird am Stück geladen. Geprüft an der echten 6D am Kabel.
 - Lights merkt sich das Studio (ISO, Zeit, Sensortemperatur) – für den Dark-Assistenten und die Bibliothek. Läuft ein
   Live-Stack, kommt jedes geladene Light hinein.
+- Kalibrierbilder gehören mit dem Laden zur [Bibliothek](#6-kalibrier-bibliothek), und ab 3 RAWs entsteht gleich ihr Master.
+  Was auf der Karte bleibt, fehlt ihr, bis es [nachgeladen](#bilder-von-der-karte-nachladen) ist.
 
 ### Namen und Ablage der Serien
 
@@ -365,21 +372,33 @@ wird nicht gebraucht – aber alle Ergebnisse sind FITS, die Siril direkt liest.
 
 ### Live-Stack bedienen
 
-Karte „Live-Stack“ → Bias/Dark/Flat wählen (Vorgabe: automatisch aus der Bibliothek) → **Starten**. „Anzeige: Live-Stack“
-(<kbd>V</kbd>) zeigt das Ergebnis.
+Karte „Live-Stack“ → **Live-Stack starten**, dann die Lights aufnehmen. „Anzeige: Live-Stack“ (<kbd>V</kbd>) zeigt das
+Ergebnis. Um Darks und Bias braucht man sich nicht zu kümmern:
+
+- **Darks und Bias** wählt das Studio beim ersten RAW aus allen Sitzungen, nach ISO, Zeit und Temperatur
+  ([Regeln](#was-zu-welchen-lights-passt)). Hat ein Light später eine andere ISO oder Zeit, wählt es dafür neu.
+- **Flats** sucht es nach dem 1., 3. und 10. Light und **bietet passende an**, das beste zuerst, mit der Begründung (z. B.
+  „Lichtabfall wie bei den Lights, Rest 3 %“). **Flats verwenden** stapelt alle bisherigen Lights damit neu (~1,4 s je
+  Light), neue gehen im selben Stapel weiter. **Ohne Flats weiter** schließt das Angebot. Von selbst nimmt es Flats nicht:
+  Ob seither Staub gewandert ist oder die Kamera gedreht wurde, sieht man den Bildern nicht an.
+- **Kommt etwas später dazu** – Darks oder Flats aus einer Serie oder von der Karte –, bietet der laufende Stapel es ebenso an.
+- **Auch nach dem Ende** lässt sich ein Angebot annehmen: Das Studio stapelt neu und speichert ein zweites Ergebnis.
+- **Fehlt ein Master**, baut das Studio ihn zuerst, etwa 0,6 s je Bild, solange warten die Lights (30 Flats mit 25 Dark-Flats:
+  36 s auf dem M1).
 
 | Element | Funktion |
 |---|---|
-| **Bias**, **Dark** | Automatisch (passend zu den Lights aus der Bibliothek), Keins, oder ein bestimmter Master. |
-| **Flat** | Automatisch (gleiche Blende, Brennweite und Objektiv wie die Lights), Keins, oder ein bestimmter Master-Flat. Gleicht Vignettierung und Staubschatten aus. |
+| **Bias**, **Darks** | Automatisch (Vorgabe), Keine, oder ein bestimmter Satz der [Bibliothek](#6-kalibrier-bibliothek). |
+| **Flats** | Passende anbieten (Vorgabe), Passende gleich nehmen, Keine, oder ein bestimmter Satz. Gleichen Vignettierung und Staubschatten aus. |
+| … im laufenden Stapel | Die drei Felder zeigen, was er benutzt. Eine andere Wahl stapelt nach Rückfrage alle Lights neu. Ein von Hand gewählter Satz gilt nur für diesen Stapel, der nächste beginnt wieder mit der Vorgabe. |
 | **Dark-Optimierung** | Skaliert das Wärmesignal des Darks mit dem Faktor k (0–4), der das Rauschen am kleinsten macht – gleicht Temperatur- und Zeitunterschiede aus (Siril `-opt`). |
 | **Hotpixel-Filter je Bild** | Entfernt einzelne helle Pixel, die die Hotpixel-Karte nicht kennt, und Treffer kosmischer Strahlung. |
 | **Satelliten und Flugzeuge entfernen** | Verwirft je Pixel den hellsten Wert (ab 3 Bildern). |
 | **Live-Stack starten** / **Beenden & speichern** / **Neu beginnen** | Neu beginnen leert den Stapel; das nächste Bild wird die neue Referenz. |
 | Statuszeile | Bilder, Gesamtbelichtung, verworfene Bilder, RAW/JPEG; was gerade gerechnet wird. |
-| Kalibrierzeile | Verwendeter Bias, Dark und Flat (oder „keiner für 24 mm · f/4“), Anzahl Hotpixel, aktuelles k, Temperatur der Lights. |
+| Kalibrierzeilen | Je eine für Bias, Darks und Flats: welcher Satz, warum er passt oder was fehlt; Anzahl Hotpixel, aktuelles k. |
 | Tabelle | Die letzten 8 Bilder: Sterne (zugeordnet/gefunden), k, FWHM, Drehung, Restfehler der Ausrichtung (±px); verworfene mit Grund. |
-| **Nachstacken** | Stapelt die Lights einer vorhandenen Sitzung – auch ohne Kamera, z. B. mit neuen Darks oder zum Ausprobieren. |
+| **Nachstacken** | Stapelt die Lights einer vorhandenen Sitzung – auch ohne Kamera. Läuft noch der Stapel einer anderen Sitzung, fragt das Studio: **Speichern und neu beginnen** oder **Dazu stapeln** (gleiche Himmelsgegend und Optik, etwa zwei Serien vom selben Objekt). Lights, die schon im Stapel sind, zählen nicht doppelt. |
 
 **Unter dem Bild:**
 
@@ -475,7 +494,13 @@ sind ein Vorschau- und Beobachtungswerkzeug; für das Endbild stapelt man die RA
 
 ## 6. Kalibrier-Bibliothek
 
-Masters (gemittelte Kalibrierbilder) als FITS:
+Alle Darks, Flats, Bias und Dark-Flats aus **allen** Sitzungen. Was zu welchen Lights passt, entscheiden **allein die Daten
+der Bilder** – in welcher Sitzung oder Nacht sie entstanden, spielt keine Rolle (`studio/saetze.py`). PixInsight, Siril, der
+Rechner und der [Live-Stack](#5-live-stack) folgen denselben Regeln.
+
+Einzusortieren gibt es nichts, und eine Datenbank auch nicht: Was als RAW in `Astro/<Sitzung>/darks/`, `flats/`, `biases/`
+oder `darkflats/` liegt, gehört dazu – aufgenommen, [von der Karte nachgeladen](#bilder-von-der-karte-nachladen) oder von
+Hand hineinkopiert. Dazu kommen die **Masters**, gemittelte Kalibrierbilder als FITS:
 
 ```
 ~/Pictures/6D-Tethering/Astro/Bibliothek/
@@ -485,24 +510,100 @@ Masters (gemittelte Kalibrierbilder) als FITS:
   darkflats/  MASTER-DARKFLAT_ISO400_1-50s_30C_n25_20261119-0140.fits
 ```
 
-Die Tabelle der Karte zeigt Typ, ISO, Zeit (Spalte „Zeit / Optik“: bei Flats Brennweite und Blende), Temperatur, Anzahl und
-Datum; der Tooltip zeigt bei Flats Helligkeit, Lichtabfall zur Ecke und was abgezogen wurde. **✓** markiert, was zu den
-letzten Lights passt (Dark-Flats: zu den letzten Flats), **✕** löscht einen Master.
+Ein **Satz** sind Bilder eines Ordners mit denselben Aufnahmedaten, dazu ihr Master:
+- **Darks:** gleiche Kamera, ISO und Zeit (±5 %), geteilt nach der Sensortemperatur – an Lücken ab 3 °C (kalt begonnen,
+  später warm wiederholt) und so, dass ein Satz höchstens 10 °C umfasst. „Darks“ unter 0,8 s zählen nicht, das sind Bias.
+- **Flats:** gleiche Kamera, ISO und Optik. Nach mehr als 30 min Pause beginnt ein neuer Satz, denn inzwischen kann die
+  Optik gewechselt haben.
+- **Bias:** gleiche Kamera und ISO. **Dark-Flats:** dazu gleiche Zeit (±10 %).
 
-### Automatische Auswahl der Masters
+### Was zu welchen Lights passt
 
-Gilt für den Live-Stack („Automatisch“), beim ersten RAW. Kamera und Bildgröße müssen passen.
+| Typ | Muss stimmen | Spielt keine Rolle |
+|---|---|---|
+| **Darks** | Kamera, ISO, Zeit (±5 %), mittlere Temperatur (±5 °C, [einstellbar](#karte-und-verwaltung)) | Sitzung, Optik |
+| **Flats** | Kamera und [Optik](#optik-am-lichtabfall-erkennen) | Sitzung, ISO, Zeit, Temperatur |
+| **Bias** | Kamera, ISO | alles andere |
+| **Dark-Flats** | Kamera, ISO und Zeit der **Flats** (±25 %, Av schwankt um Drittelstufen) | alles andere |
 
-- **Bias:** gleiche ISO, der neueste.
-- **Dark:** gleiche ISO und Zeit (±5 %), höchstens die erlaubte Abweichung neben der Temperatur des Lights (Vorgabe 5 °C,
-  einstellbar in der [Darkverwaltung](#7-darkverwaltung)); davon die nächste Temperatur, dann der neueste. Mit
-  Dark-Optimierung auch andere Temperaturen und die 0,5- bis 4-fache Zeit – der Faktor k gleicht es aus, gleiche Zeit bleibt
-  bevorzugt.
-- **Flat:** gleiche Optik – Blende (±6 %), Brennweite (±3 %) und Objektiv aus dem EXIF müssen passen, soweit beide sie
-  kennen; vollständig bekannte Optik zuerst, dann der neueste. ISO und Zeit spielen keine Rolle (der Flat wird normiert).
-  Passt keiner, rechnet der Live-Stack ohne Flat und sagt das in der Kalibrierzeile.
-- **Dark-Flat** (für den Master-Flat): gleiche ISO wie die Flats, Zeit ±25 % (Av schwankt um Drittelstufen), nächste
-  Temperatur, der neueste.
+Die Werte der Lights kommen aus 25 bis 50 über die Serie verteilten Bildern, die Temperatur ist ihr Median: Der Sensor
+kühlt oder erwärmt sich im Lauf der Nacht, ein einzelnes Light wäre nicht typisch. Lights unter 0,8 s brauchen keine Darks.
+
+**Passen mehrere Sätze**, gewinnt in dieser Reihenfolge:
+1. Rohbilder vor einem reinen Master – WBPP nimmt unsere FITS-Masters nicht;
+2. ab 10 Bilder vor weniger – ein Master aus wenigen bringt sein Rauschen in jedes Light;
+3. bei Darks die nähere Temperatur (Unterschiede bis 2 °C zählen nicht);
+4. der zeitlich nächste Satz – Hotpixel und Staub ändern sich mit der Zeit.
+
+**Passt keiner:**
+- **Darks:** notfalls der nächste **kältere** Satz, bis zum Doppelten der erlaubten Abweichung und mit Warnung. Er zieht zu
+  wenig ab, trifft aber die Hotpixel. Einen zu warmen nimmt das Studio nie, er zöge zu viel ab.
+- **Flats:** keine. Ein Flat einer anderen Optik macht helle oder dunkle Ecken, wo vorher keine waren.
+- **Bias, Dark-Flats:** Es geht auch ohne. Mit Darks steckt der Offset schon in ihnen, sonst dient der Schwarzwert der
+  Kamera.
+
+**Temperatur:** Bei ~6 °C je Verdopplung sind 5 °C schon etwa Faktor 1,8 im Wärmesignal – ±3 °C ist besser, wenn genug Sätze
+da sind. Ist eine der Temperaturen unbekannt, zählt der Satz als gerade noch passend.
+
+**Im Live-Stack** gelten dieselben Regeln, mit drei Unterschieden:
+- Mit **Dark-Optimierung** kommen auch andere Temperaturen und die 0,5- bis 4-fache Zeit in Frage, denn der Faktor k gleicht
+  sie aus. Gleiche Zeit bleibt bevorzugt, dann zählt die nächste Temperatur.
+- Unter gleich guten Sätzen nimmt er einen mit **fertigem Master**, damit es sofort losgeht. Fehlt der Master, baut er ihn.
+- **Flats bietet er an**, statt sie von selbst zu nehmen ([Live-Stack bedienen](#live-stack-bedienen)).
+
+### Optik am Lichtabfall erkennen
+
+Kennt das EXIF Blende und Brennweite, müssen sie stimmen (Blende ±6 %, Brennweite ±3 %, gleiches Objektiv). Ein **Teleskop**
+oder manuelles Objektiv meldet der Kamera nichts – zwei verschiedene Optiken sehen im EXIF dann gleich aus. Deshalb misst das
+Studio am Bild (`studio/lichtabfall.py`): Der Himmel der Lights wird zum Rand hin genauso dunkler wie ein Flat derselben
+Optik. Es teilt einige Lights durch das Flat und sieht nach, wie viel kreisförmiger Abfall zwischen Mitte und Ecke übrig
+bleibt, der **Rest**. Schräge Verläufe (Stadtlicht, Mond) zählen nicht. Bis 12 % Rest passen die Flats.
+
+- **Gemessen** an der echten 6D (371 Lights, 3 Sätze Flats, 2 Optiken): Mit den richtigen Flats bleiben typisch 2–7 %, in
+  einzelnen Bildern höchstens 13 %; mit den falschen 25–49 %.
+- **Dauer:** ~0,35 s je Bild, nur beim ersten Mal. Die Messwerte bleiben in `.vorschau/lichtabfall/`.
+- **Nicht messbar** (sehr dunkler Himmel, Landschaft, Wolken): Das Studio nimmt die Flats trotzdem, mit Warnung.
+- **Nicht zu erkennen** ist dieselbe Optik mit gewandertem Staub oder gedrehter Kamera. Darum gewinnt unter passenden Flats
+  der zeitlich nächste Satz, und ab 30 Tagen Abstand kommt ein Hinweis.
+
+### Karte und Verwaltung
+
+**Karte „Kalibrier-Bibliothek“** (rechts): alle Sätze nach Typ, mit Zeit, Temperatur bzw. Optik, Anzahl und Tag.
+- Grün mit **✓** vorn: passt zum letzten Light (Dark-Flats: zu den letzten Flats).
+- **Ecken** bei Flats: wie viel dunkler die Ecken sind – daran unterscheiden sich die Optiken.
+- **Master:** ✓ aktuell · ↻ überholt · – fehlt · ! zu wenige Bilder (ab 3). Einen fehlenden Master braucht nur der
+  Live-Stack, und er baut ihn selbst; **n Masters bauen** erledigt das vorab.
+- **Geführt aufnehmen …** und **Verwalten …** führen zum [Assistenten](#geführt-aufnehmen) und zur Verwaltung.
+
+**Bilder → Kalibrier-Bibliothek → Sätze und Bedarf:**
+- **Was die Sitzungen bekommen:** je Sitzung die Werte der Lights und der gewählte Satz jedes Typs. ✓ passt · ⚠︎ fehlt oder
+  passt nur halb, mit Grund darunter · – fehlt, geht aber auch ohne. **Darks aufnehmen …** und **Flats aufnehmen …** starten
+  den Assistenten, **Zum Nachladen** führt zu Bildern, die noch auf der Karte liegen.
+- **Alle Sätze:** ISO, Zeit, Temperatur (mit Spanne) bzw. Optik und Helligkeit, Anzahl, Tag, Sitzung, Master, verwendet für.
+  **Zeigen** öffnet die Bilder. **✕** nimmt den Satz heraus: Die Rohbilder kommen nach `verworfen/` (zurücklegen geht), der
+  Master wird gelöscht.
+- **Darks dürfen abweichen um** ±3 bis ±10 °C, Vorgabe ±5 (in `Bibliothek/einstellungen.json` 1–20).
+
+**So sieht die Auswahl für die echten Sitzungen aus** (Stand 26.12.2026):
+
+| Sitzung | Lights | Darks | Flats (Rest) |
+|---|---|---|---|
+| M31, Ziel, Orion, Orion-M42 (26.12.) | ISO 800 · 30 s · 17–23 °C | 30 vom 26.12. (20 °C) | 30 vom 26.12. (1–3 %) |
+| Orion (21.12.) | ISO 800 · 30 s · 16 °C | 20 vom 21.12. (19 °C) | 50 vom 22.12. (1 %) |
+| M42-Orion (16.12.) | ISO 400 · 15 s · 25 °C | 20 vom 16.12. (25 °C) | 25 vom 16.12. (2 %; mit den anderen 41–44 %) |
+| TenneMilkyway (18.11.) | ISO 800 · 3,2 s · 36 °C · 24 mm f/4 | 20 vom 18.11., 9 °C kälter, mit Warnung | keine – alle gehören zu einer anderen Optik |
+
+Im Live-Stack aus je 5 dieser Lights schrumpfte der Randabfall mit den gewählten Flats von −28 % auf +2 % (M31), von −26 % auf
++4 % (Orion-M42) und von −10 % auf −2 % (M42-Orion).
+
+**Platz:** Die Rohbilder bleiben in ihrer Sitzung (~25 MB je Bild). Wer alte Sitzungen löscht, sollte die Ordner mit den
+Kalibrierbildern behalten: Ist nur noch der Master da, nutzen ihn Live-Stack und Siril, PixInsight nicht.
+
+## 7. Kalibrierbilder aufnehmen
+
+Drei Wege führen in die Bibliothek: die geführte Aufnahme, eine [Serie](#serie-für-stacking) mit Bildtyp Dark, Bias, Flat oder
+Dark-Flat, und von Hand in den Ordner einer Sitzung kopierte RAWs. Entscheidend ist, dass die RAWs auf dem Mac liegen: Serien
+laden sie in der Vorgabe.
 
 ### Geführt aufnehmen
 
@@ -511,9 +612,9 @@ Gilt für den Live-Stack („Automatisch“), beim ersten RAW. Kamera und Bildgr
 1. **Was?** Bias, Darks, Flats oder Dark-Flats – mit Erklärung, wann und wie viele.
 2. **Kamera vorbereiten.** Automatisch geprüft:
    - **Bias:** Moduswahlrad M und ISO wie die Lights; das Studio stellt 1/4000 ein.
-   - **Darks:** Moduswahlrad B oder M, ISO, Zeit und Temperatur wie die Lights. **Darks unter 1 s sperrt der Assistent**
-     (auch der Server und „Master erstellen“) – das wären nur Bias, typisch, wenn die Kamera nach den Bias noch auf 1/4000
-     steht. Gibt es noch keine Lights, erinnert er daran, die Zeit der Lights einzustellen.
+   - **Darks:** Moduswahlrad B oder M, ISO, Zeit und Temperatur wie die Lights. **Darks unter 1 s sperrt der Assistent** (auch
+     der Server) – das wären nur Bias, typisch, wenn die Kamera nach den Bias noch auf 1/4000 steht. Gibt es noch keine
+     Lights, erinnert er daran, die Zeit der Lights einzustellen.
    - **Flats:** Moduswahlrad Av (oder M), Blende wie die Lights (Warnung, wenn nicht), ISO bis 800. Nach dem ersten Flat
      misst das Studio die Helligkeit und meldet „zu dunkel: +1…+2 EV“ oder „gut“.
    - **Dark-Flats:** Moduswahlrad M; ISO und Zeit der letzten Flats stellt das Studio selbst ein. Bei Flats unter 1 s weist
@@ -525,14 +626,21 @@ Gilt für den Live-Stack („Automatisch“), beim ersten RAW. Kamera und Bildgr
    Belichtungskorrektur +1 EV.
 3. **Aufnehmen:** Anzahl (Bias 40, Darks 20, Flats und Dark-Flats 25) und bei Darks im Modus B die Zeit (vorbelegt mit der
    Zeit der Lights), mit Dauer und Download-Zeit (~25 s je RAW über den Hotspot). Die Serie lädt nur RAWs.
-4. **Master erstellen** startet von selbst, sobald alle RAWs auf dem Mac sind, und trägt den Master in die Bibliothek ein.
-   Der nächste Live-Stack nimmt ihn automatisch.
+4. **Master erstellen** startet von selbst, sobald alle RAWs auf dem Mac sind.
 
-**Aus Ordner:** Baut Masters aus Kalibrierbildern, die schon in einem Sitzungsordner liegen (z. B. von der Karte kopiert).
-Gruppiert wird nach ISO und Zeit (Flats nur nach ISO), je Gruppe ab 3 Bildern. Für Flats entsteht vorher der
-Master-Dark-Flat, wenn die Sitzung Dark-Flats enthält. Derselbe Ordner noch einmal ersetzt den alten Master.
+**Für eine bestimmte Sitzung:** **Darks aufnehmen …** (oder Bias) in der Verwaltung und in [Schritt 1](#schritt-1-prüfen)
+übernimmt ISO, Zeit und Temperatur ihrer Lights. Das Studio stellt ISO und Zeit ein (Modus B; in M bis 30 s, nur Zeiten, die es
+dort gibt), die Bilder kommen nach `<Nacht>_Darks/darks/` bzw. `<Nacht>_Bias/biases/`. Nach jedem Dark vergleicht es die
+Sensortemperatur mit den Lights: zu kalt – weiter belichten oder Livebild laufen lassen; zu warm – abkühlen lassen. Es bricht
+nicht ab; was nicht passt, wird ein eigener Satz für andere Nächte, sobald die Temperaturen weit genug auseinanderliegen.
+**Flats aufnehmen …** hilft nur, solange die Optik noch so steht wie bei den Lights.
 
 ### So entstehen die Masters
+
+Von selbst nach jeder Serie Kalibrierbilder mit RAWs auf dem Mac (ab 3), nach dem Nachladen von der Karte und wenn der
+Live-Stack einen braucht – immer aus dem ganzen Satz. Kommen Bilder dazu, gehen welche weg oder gibt es für Flats inzwischen
+Dark-Flats oder Bias, gilt der Master als überholt und wird bei nächster Gelegenheit ersetzt. PixInsight und Siril arbeiten mit
+den Rohbildern und brauchen keine Masters.
 
 **κσ-Mittel** (`calib.build_master`): zwei Durchgänge über die RAWs, ohne alle 20-MP-Bilder gleichzeitig im Speicher.
 Durchgang 1: robuste Mitte und Streuung je Pixel ohne Minimum und Maximum (bei 3–4 Bildern = Median; die Streuung wird für
@@ -544,8 +652,7 @@ gleich dem einfachen Mittel (Abweichung 0,17 ADU bei 10 Bildern).
 Schwarzwert. Dann wird jedes Flat auf die Helligkeit des ersten gebracht (Median des Grüns im mittleren Drittel) – im Modus
 Av schwankt die Zeit, und eine Tablet-Lichtquelle flackert. Erst danach das κσ-Mittel. Gespeichert wird in ADU ohne Offset;
 die Helligkeit (Anteil bis zur Sättigung, ideal 30–60 %) und der Lichtabfall zur Ecke stehen im Kopf und in der Tabelle.
-Kommen Dark-Flats erst nach den Flats, baut das Studio den Master-Flat dieser Sitzung danach von selbst neu – jetzt mit
-Dark-Flat – und ersetzt den alten.
+Kommen Dark-Flats erst nach den Flats, baut das Studio die Master-Flats, zu denen sie passen, danach von selbst neu.
 
 **FITS-Kopf:** `ISOSPEED`, `EXPTIME`, `CCD-TEMP`, `TEMPMIN/MAX`, `NCOMBINE`, `INSTRUME`, `DATE-OBS`, `BAYERPAT`, `MEDIAN`,
 `NOISE`, `HOTPIX`; Optik `FNUMBER`, `FOCALLEN`, `LENS`; bei Flats `FLATLVL` (Helligkeit), `VIGNET` (Lichtabfall zur Ecke),
@@ -557,54 +664,6 @@ Objektive ohne Kontakte melden keine Blende – dann zählt nur, was bekannt ist
 
 **Sensortemperatur:** aus dem Canon-MakerNote der CR2 (CameraInfo, Byte 0x1B − 128 = °C). Für die 6D an einer echten CR2
 geprüft – ISO, Blende und Zeit an den Nachbarpositionen stimmen mit den EXIF-Werten überein.
-
-## 7. Darkverwaltung
-
-**Bilder → Darkverwaltung → Sätze und Bedarf.** Zum Stapeln (PixInsight, Siril, Rechner) und für den Live-Stack wählt das
-Studio die passenden Darks selbst – aus **allen** Sitzungen der Ablage, egal, aus welcher Nacht (`studio/darks.py`).
-
-**Satz:** Darks einer Sitzung mit gleicher Kamera, ISO und Zeit (±5 %), dazu ihr Master. Nach der Sensortemperatur aus der
-CR2 wird geteilt: an Lücken ab 3 °C (kalt begonnen, später warm wiederholt) und so, dass ein Satz höchstens 10 °C umfasst.
-Es gibt keine Datenbank – was in `<Sitzung>/darks/` liegt, gehört dazu, ebenso Masters, deren Rohbilder weg sind. Der Master
-gehört über `SOURCE`/`FIRSTIMG` zum Satz (ältere ohne diese Angaben über die Aufnahmezeit).
-
-**Die Ansicht:**
-- **Was die Sitzungen brauchen:** je Sitzung ISO, Zeit und mittlere Temperatur der Lights, und welche Darks sie bekommt.
-  Passt keiner, steht dort, was am nächsten liegt, und **Darks aufnehmen …**.
-- **Vorhandene Sätze:** ISO, Zeit, Temperatur (mit Spanne), Anzahl, Herkunft, Master, verwendet für. **Master erstellen**
-  baut fehlende oder veraltete Masters, **Zeigen** öffnet die Bilder, **✕** nimmt den Satz heraus (Rohbilder nach
-  `verworfen/`, zurücklegen geht; der Master wird gelöscht).
-- **Temperatur darf abweichen um** ±3 bis ±10 °C, Vorgabe ±5.
-
-**Bedarf:** ISO, Zeit und mittlere Temperatur (Median) von bis zu 25 über die Serie verteilten Lights. Die Kamera wird
-unterwegs wärmer; ein einzelnes Light wäre nicht typisch. Lights unter 1 s brauchen keine Darks.
-
-**Auswahl:**
-1. Gleiche Kamera, ISO und Zeit (±5 %); mittlere Temperatur des Satzes höchstens ±5 °C neben den Lights (einstellbar, in der
-   Datei `Bibliothek/einstellungen.json` 1–20). Bei ~6 °C je Verdopplung sind 5 °C schon etwa Faktor 1,8 im Wärmesignal –
-   ±3 °C ist besser, wenn genug Sätze da sind. Ist eine der Temperaturen unbekannt, zählt der Satz als gerade noch passend.
-2. Unter den passenden, in dieser Reihenfolge: Rohbilder vor reinem Master (WBPP nimmt unsere FITS-Masters nicht), ab 10
-   Bilder vor weniger, nähere Temperatur (in Stufen von 2 °C), eigene Sitzung, neuere Darks.
-3. Passt keiner, nimmt das Studio die Darks der eigenen Sitzung trotzdem, warnt und nennt die Abweichung; Hotpixel treffen
-   sie auch dann. Darks anderer Nächte mit falscher Temperatur nimmt es nie.
-
-**Beispiele aus den echten Sitzungen:** M42 (ISO 400, 15 s, 25 °C) passt zu seinen 20 eigenen Darks (21–30 °C).
-TenneMilkyway (ISO 800, 3,2 s): Lights 36 °C, Darks 27 °C – 9 °C zu kalt, also Warnung.
-
-**Darks aufnehmen …** bei einer Sitzung öffnet die geführte Aufnahme mit den Werten ihrer Lights. Das Studio stellt ISO und
-Zeit ein (Modus B; in M bis 30 s, nur Zeiten, die es dort gibt), die Darks kommen nach `<Nacht>_Darks/darks/`. Nach jedem RAW
-vergleicht es die Sensortemperatur mit den Lights: zu kalt – weiter belichten oder Livebild laufen lassen; zu warm – abkühlen
-lassen. Es bricht nicht ab; was nicht passt, wird ein eigener Satz für andere Nächte, sobald die Temperaturen weit genug
-auseinanderliegen.
-
-**Von selbst dazu kommen** auch alle anderen Darks mit RAW auf dem Mac: aus Serien, von der Karte nachgeladen oder von Hand in
-`darks/` kopiert.
-
-**Masters** entstehen von selbst nach einer Dark-Serie mit RAW auf dem Mac (ab 3 Bildern) und nach dem Nachladen von der
-Karte, immer aus dem ganzen Satz. Ändert sich der Satz, gilt der Master als veraltet (**Master erstellen**).
-
-**Platz:** Die Rohbilder bleiben in ihrer Sitzung (~25 MB je Dark). Wer alte Sitzungen löscht, sollte `darks/` behalten.
-Ist nur noch der Master da, nutzen ihn Live-Stack und Siril, PixInsight nicht.
 
 ## 8. Bildverwaltung
 
@@ -621,8 +680,8 @@ Je Ablage:
 - **Sitzungen** `Astro/<Nacht>_<Objekt>/` mit Lights, Darks, Bias, Flats, Dark-Flats, Live-Stack, Siril-Ergebnissen,
   PixInsight-Ergebnissen und Aussortierten.
 - **Einzelaufnahmen** aus dem normalen Kamerabetrieb (Auslösen, Bulb), je Nacht.
-- [**Darkverwaltung**](#7-darkverwaltung) – Darks aller Sitzungen und was jede Sitzung braucht.
-- **Kalibrier-Bibliothek** – die Masters als FITS.
+- [**Kalibrier-Bibliothek**](#karte-und-verwaltung) – alle Sätze, und was jede Sitzung davon bekommt.
+- **Masters (FITS)** – die gemittelten Kalibrierbilder zum Ansehen.
 
 RAW und JPEG gleichen Namens sind ein Eintrag, ebenso FITS und PNG eines Live-Stacks.
 
@@ -659,16 +718,16 @@ Rechner, z. B. einem Linux-PC mit Grafikkarte – einzurichten mit **+ Rechner**
 
 ### Schritt 1: Prüfen
 
-- **Bestand:** wie viele Lights; welche Kalibrierbilder passen (Darks, Bias, Flats, Dark-Flats; nicht passende werden
-  genannt); Hinweise auf Fehlendes (z. B. „Keine Flats – Vignettierung bleibt“).
-- **Darks:** aus welcher Sitzung sie kommen und wie gut die Temperatur passt. Passt keiner, führt **Darks aufnehmen …** zur
-  geführten Aufnahme mit ISO, Zeit und Temperatur der Lights.
+- **Bestand:** Anzahl der Lights mit ISO, Zeit und Temperatur, dann je eine Zeile für Darks, Flats, Bias und Dark-Flats:
+  welchen Satz sie bekommen, aus welcher Nacht, und warum er passt ([Regeln](#was-zu-welchen-lights-passt)).
+- **⚠︎** steht für Darks oder Flats, die fehlen oder nur halb passen. **Darks aufnehmen …** und **Flats aufnehmen …** führen
+  zur geführten Aufnahme, bei Darks mit ISO, Zeit und Temperatur der Lights.
 - **Karte:** Liegen RAWs der Sitzung nur auf der Speicherkarte (Serie mit „Auf den Mac: nichts“ oder „nur JPEG“), steht hier
   eine Warnung mit [**Von der Kamera laden**](#bilder-von-der-karte-nachladen).
-- **Lights prüfen** (etwa 0,3 s je Light) meldet Wolken, Tau, Dach oder Baum im Bild, unscharfe und längliche Sterne,
-  hellen Himmel und **andere Bildausschnitte**. **N auslesen …** zeigt die Bilder zum Durchblättern und legt die
-  unbrauchbaren nach `verworfen/` – siehe [Lights auslesen](#lights-auslesen). An der Beispielsitzung TenneMilkyway: 50
-  Lights im Hauptfeld, 19 ab Bild 0038 mit anderem Ausschnitt.
+- **Lights prüfen** (etwa 0,3 s je Light) meldet Strichspuren, Unschärfe, Wolken, Tau, Dach oder Baum im Bild, hellen
+  Himmel und **andere Bildausschnitte**. **N auslesen …** zeigt die Bilder zum Durchblättern und legt die unbrauchbaren
+  nach `verworfen/` – siehe [Lights auslesen](#lights-auslesen). An der Beispielsitzung TenneMilkyway: 50 Lights in
+  Ordnung, 19 ab Bild 0038 mit anderem Ausschnitt.
 
 ### Lights auslesen
 
@@ -701,7 +760,12 @@ Dauer auf einem M1: 13 s für 50 Lights.
 | streng | 2 % | 12 % | 1 % | 1,15× | 1,15× | 1,2× |
 
 FWHM, Sternform und Himmel gelten als Vielfaches des Üblichen in dieser Serie. Immer auffällig sind Lights mit
-**anderem Bildausschnitt**, mit kaum Sternen und nicht lesbare Dateien.
+**anderem Bildausschnitt**, mit kaum Sternen und nicht lesbare Dateien – und, egal wie die übrigen aussehen:
+- **Strichspuren:** Sterne mindestens doppelt so lang wie breit. Die Nachführung lief nicht mit.
+- **Stark unscharf:** FWHM ab 4 px, die Sterne sind Scheiben.
+
+Ist **kein einziges** Light brauchbar, steht das in Schritt 1 und in der Rückfrage vor dem Stapeln: Ausrichten lässt sich
+dann nichts. Von ungeprüften Lights sieht sich das Studio beim Stapeln zuerst 8 an (~3 s) und hört auf, wenn alle so sind.
 
 **Gelöscht wird nichts:** Aussortierte liegen in `<Sitzung>/verworfen/lights/`. **Auslese ansehen …** zeigt später alle
 wieder, auch die aussortierten; wer eins behält, legt es damit zurück. Kommen neue Lights dazu, heißt es „neue Lights
@@ -717,6 +781,8 @@ Messwerte und Entscheidung stehen in `<Sitzung>/.pruefung.json`.
 - **Lichtverlust:** Lichtmenge derselben (bis zu 600) Sterne gegenüber den besten Bildern. Findet auch Wolken, die kein
   Stadtlicht anleuchtet, und Tau auf der Linse.
 - **Verdeckt:** Anteil der Felder, die mehr als 25 % dunkler sind (Dach, Baum).
+- **Strichspuren und Unschärfe:** feste Grenzen, gemessen im 7×7-Fenster um die 300 hellsten Sterne des halbierten Bilds.
+  Gute Nächte der 6D: Sternform 1,1–1,2, FWHM 1,8–2,0 px. Ohne Nachführung (26.12.2026, 30 s, ~180 mm): 3,4–4,0 und 4,3 px.
 
 **Gemessen** an 50 Lights vom 21.12.2026 (ISO 800, 30 s, f/4), durch die ein Wolkenband zog. „Flecken“ ist der
 Unterschied zwischen hellster und dunkelster Stelle des Himmels im Mittel der Bilder, „Signal zu Rauschen“ der Verlust
@@ -737,8 +803,9 @@ Satelliten- und Flugzeugspuren meldet die Prüfung nicht; die verwirft das Stape
 
 ### Bilder von der Karte nachladen
 
-Serien laden Darks, Bias, Flats und Dark-Flats in der Vorgabe nicht auf den Mac. `serie.csv` hält fest, wie jedes
-Bild heißen soll und wie es auf der Karte heißt. **Von der Kamera laden** (Schritt 1) holt, was fehlt:
+Bei einer Serie mit „Auf den Mac: nichts“ oder „nur JPEG“ bleiben die RAWs auf der Karte; bis zum 26.12.2026 war das für
+Darks, Bias und Flats die Vorgabe. `serie.csv` hält fest, wie jedes Bild heißen soll und wie es auf der Karte heißt.
+**Von der Kamera laden** (Schritt 1) holt, was fehlt:
 
 - **Was:** nur RAWs, auch Lights (Serie mit „nur JPEG“). JPEGs bleiben auf der Karte, zum Stapeln braucht sie niemand.
 - **Zuordnung:** gleicher Kamera-Dateiname **und** passende Aufnahmezeit. Der Name allein genügt nicht: Nach
@@ -755,9 +822,9 @@ Bild heißen soll und wie es auf der Karte heißt. **Von der Kamera laden** (Sch
   ~20 s je RAW.
 
 **Rückfrage vor dem Stapeln:** Schritt 2 fragt nach (laden, trotzdem stapeln oder abbrechen), wenn
-- passende Darks oder Flats fehlen – auch, wenn die eigenen Darks zu kalt oder zu warm sind;
+- passende Darks oder Flats fehlen – auch, wenn nur kältere Darks da sind;
 - auf der Karte mehr davon liegt als auf dem Mac, oder dort noch Lights liegen;
-- auffällige Lights noch nicht ausgelesen sind.
+- auffällige Lights noch nicht ausgelesen sind, oder kein einziges brauchbar ist (Strichspuren, Unschärfe).
 
 Bei PixInsight und Rechner zählt ein Master aus der Bibliothek nicht, denn WBPP nimmt unsere FITS-Masters nicht. Fehlende
 Bias allein lösen keine Rückfrage aus: Darks enthalten den Offset schon.
@@ -781,15 +848,10 @@ Läuft im Hintergrund, mit Schritt und Fortschritt; danach löscht das Studio di
 **Dauer** auf einem M1 (8 Kerne, 16 GB): WBPP etwa 10 s je Light plus 1 s je Kalibrierbild (12 Lights, 20 Darks, 30 Bias:
 2 min 30 s), Siril etwa 2,6 s je Light. Auf talos ist WBPP etwa 1,4× so schnell.
 
-**Welche Kalibrierbilder mitgehen** – nur passende, der Rest wird in `LIESMICH.txt` genannt:
-- Darks nach ISO, Zeit (±5 %) und Temperatur, aus allen Sitzungen ([Darkverwaltung](#7-darkverwaltung));
-- Bias mit der ISO der Lights;
-- Flats mit gleicher Optik;
-- Dark-Flats mit ISO und Zeit der Flats (±25 %).
-
-In der Beispielsitzung bleiben so 10 Bias mit ISO 3200 draußen, die sonst einen falschen Master-Bias ergäben. Fehlen Bias
-oder Flats, nimmt der Export die Rohbilder, aus denen der passende Master der Bibliothek entstanden ist, auch aus einer
-anderen Sitzung (über `SOURCE`/`FIRSTIMG` im FITS-Kopf). Masters selbst nimmt WBPP nur als XISF, unsere sind FITS.
+**Welche Kalibrierbilder mitgehen:** nur passende, nach den Regeln der [Kalibrier-Bibliothek](#was-zu-welchen-lights-passt) und
+aus allen Sitzungen – Schritt 1 zeigt sie vorher. Was aus der eigenen Sitzung draußen bleibt, nennt `LIESMICH.txt`. Bei
+TenneMilkyway sind das 10 Bias mit ISO 3200, die sonst einen falschen Master-Bias ergäben. Masters nimmt WBPP nur als XISF,
+unsere sind FITS; Sätze ohne Rohbilder zählen für PixInsight deshalb nicht.
 
 Was genau in den Ordnern liegt: [Ordner für PixInsight](#ordner-für-pixinsight), [Ordner für Siril](#ordner-für-siril).
 
@@ -1228,17 +1290,9 @@ pixinsight/
 - Die Dateien sind **harte Verknüpfungen** – kein zusätzlicher Platz, Originale bleiben, wo sie sind.
 - Der Typ steht als **letztes Wort** im Namen. So erkennt WBPP ihn sicher, auch bei „DARKFLAT“ oder einem Objekt
   „Flats“ (die Tests prüfen jeden Namen mit der WBPP-Regel, nach Python übertragen).
-- **Nur passende Kalibrierbilder:**
-  - Darks nach ISO, Zeit (±5 %) und Temperatur, aus allen Sitzungen
-    ([Darkverwaltung](#7-darkverwaltung));
-  - Bias mit der ISO der Lights;
-  - Flats mit gleicher Optik;
-  - Dark-Flats mit ISO und Zeit der Flats (±25 %).
-
-  Der Rest wird weggelassen und in `LIESMICH.txt` genannt. In der Beispielsitzung bleiben so 10 Bias mit ISO 3200
-  draußen, die sonst einen falschen Master-Bias ergäben.
-- **Fehlen Bias oder Flats** in der Sitzung, nimmt der Export die Rohbilder, aus denen der passende Master der
-  Bibliothek entstanden ist (über `SOURCE`/`FIRSTIMG` im FITS-Kopf).
+- **Nur passende Kalibrierbilder**, nach den Regeln der [Kalibrier-Bibliothek](#was-zu-welchen-lights-passt) und aus allen
+  Sitzungen. Was aus der eigenen Sitzung draußen bleibt, steht in `LIESMICH.txt`.
+- Heißen Bilder aus zwei Sitzungen gleich (`IMG_0001`), bekommt eines einen Zusatz im Namen.
 - Ein neuer Export ersetzt `Rohbilder/` und `LIESMICH.txt`; Ergebnisse und `wbpp/` bleiben. Einen Ordner
   gleichen Namens, der nicht von 6D Studio stammt, rührt er nicht an.
 
@@ -1254,8 +1308,7 @@ Ergebnisse und Masters), bei den Lights „CFA images“ an, **Run**.
   jedem Schritt steht `# >> <Schritt>` für die Fortschrittsanzeige.
 - **Fehlende Kalibrierbilder:**
   - Mit Dark-Flats werden die Flats mit ihnen statt mit dem Bias kalibriert.
-  - Fehlen Rohbilder eines Typs, nimmt das Skript die Rohbilder des passenden Masters aus einer anderen Sitzung,
-    sonst den Master selbst (FITS, Siril liest ihn direkt).
+  - Gibt es von einem passenden Satz nur noch den Master, nimmt das Skript ihn (FITS, Siril liest ihn direkt).
   - Fehlen Bias und Dark ganz, dient der Schwarzwert als Offset (`-bias="=2047"`).
 - Frühere Ergebnisse (`ergebnis_*.fit`) bleiben beim Neuanlegen erhalten.
 - Aufruf ohne Studio: `siril-cli -d <Sitzung>/siril -s vorverarbeitung.ssf`.
@@ -1297,7 +1350,7 @@ Bibliothek hätte gespiegelt über den Lights gelegen (Hotpixel und Staub an der
 
 | Pfad | Inhalt |
 |---|---|
-| `~/Pictures/6D-Tethering/` | Einzelbilder (`IMG_xxxx.CR2/.JPG`), Vorschauen in `.vorschau/` (Bildverwaltung: `.vorschau/thumbs/`) |
+| `~/Pictures/6D-Tethering/` | Einzelbilder (`IMG_xxxx.CR2/.JPG`), Vorschauen in `.vorschau/` (Bildverwaltung: `.vorschau/thumbs/`, Messwerte der Optik: `.vorschau/lichtabfall/`) |
 | `…/Astro/<Nacht>_<Objekt>/` | Serien (`lights/`, `darks/`, `biases/`, `flats/`, `darkflats/`), `serie.csv`, `livestack/` |
 | `…/Astro/<Nacht>_<Objekt>/verworfen/` | aussortierte Bilder, je Ordner |
 | `…/Astro/<Nacht>_<Objekt>/.pruefung.json`, `.himmel.json` | Ergebnis der Lights-Prüfung und Auslese; Bereiche und Stufe von „Bänder/Gradient“ |
@@ -1399,14 +1452,18 @@ for f in tests/test_*.py; do .venv/bin/python -m unittest tests.$(basename $f .p
 `tests/test_livestack.py` und `tests/test_simulator.py` prüfen u. a.:
 - k = 0,5 bei 6 °C kälteren Lights, Drehung 3,76° nach 15 min, Master mit kosmischem Treffer.
 - Geführte Darks → Master → automatische Auswahl im Live-Stack.
-- Lights ohne passende Darks → Darks nach Bedarf (erst zu kalt, dann passend) → von selbst gewählt; Auswahlregeln einzeln in
-  `tests/test_darks.py`.
+- Lights ohne passende Darks → Darks nach Bedarf (erst zu kalt, dann passend) → von selbst gewählt.
+- Flats anbieten und annehmen, während des Stapelns und danach; Darks, die erst später entstehen; Wechsel der ISO.
 - Master-Flat mit Dark-Flat: Normierung je Farbkanal, Staubring sichtbar, kein passender Flat bei anderer Blende.
 - Geführte Flats in Av → Rückmeldung 40 % → Dark-Flats mit von selbst gestellter ISO und Zeit → Master-Flat neu mit Dark-Flat
-  → Live-Stack wählt ihn, die Analyse meldet „Flat gleicht die Vignettierung aus“.
+  → Live-Stack bietet ihn an, die Analyse meldet „Flat gleicht die Vignettierung aus“.
+
+Die Regeln der Zuordnung stehen einzeln in `tests/test_saetze.py`: nur nach Daten und über Sitzungen hinweg, Notlösungen,
+Optik am Lichtabfall, gleiche Dateinamen aus zwei Sitzungen, überholte Masters. `tests/test_studio.py` prüft auch, ob
+Oberfläche und Server zusammenpassen.
 
 Dazu `tests/test_auslese.py` (Wolken, Tau, Dach, Mond und Dämmerung an künstlichen Messwerten; Übernehmen und Zurücklegen),
-`tests/test_himmel.py`, `tests/test_gallery.py`, `tests/test_rechner.py`, `tests/test_usb.py` und `tests/test_studio.py`.
+`tests/test_himmel.py`, `tests/test_gallery.py`, `tests/test_rechner.py` und `tests/test_usb.py`.
 
 ### Dateien des Projekts
 
@@ -1424,8 +1481,9 @@ Dazu `tests/test_auslese.py` (Wolken, Tau, Dach, Mond und Dämmerung an künstli
 | `studio/rechner.py` | Anbindung an 6D Rechner: Einstellungen, Dateien abgleichen, Aufträge, Vorab-Hochladen |
 | `studio/ptpusb.py` | USB-Kabel: libusb über ctypes, PTP-Container auf den Bulk-Endpunkten, Brücke zu PTP/IP |
 | `rechner/6d-rechner.py`, `rechner/6d-rechner.service` | 6D Rechner: Dienst für PixInsight auf einem zweiten Rechner, systemd-Datei |
-| `studio/darks.py` | Darkverwaltung: Sätze aus Rohbildern und Masters bilden, Bedarf der Lights, Auswahl nach ISO, Zeit und Temperatur |
-| `studio/calib.py` | Kalibrier-Bibliothek: Master-Bias, -Darks, -Flats, -Dark-Flats als FITS, automatische Auswahl (auch nach Optik), Master aus RAWs (κσ-Clipping) |
+| `studio/saetze.py` | Kalibriersätze: aus Rohbildern und Masters bilden, Bedarf der Lights, Auswahl allein nach den Daten – für Stapeln, Verwaltung und Live-Stack |
+| `studio/lichtabfall.py` | Gehört ein Flat zur Optik der Lights? Lichtabfall am Himmel und im Flat messen und vergleichen |
+| `studio/calib.py` | Masters: Bias, Darks, Flats, Dark-Flats aus RAWs mitteln (κσ-Clipping), als FITS ablegen und lesen |
 | `studio/imaging.py` | RAW (rawpy), JPEG, FITS, XISF (lesen), PNG; EXIF inkl. Sensortemperatur der 6D |
 | `bin/6d-fernsteuerung` | Kommandozeilen-Werkzeug (zsh) – startet/stoppt das Studio, gphoto2-Befehle |
 | `sim/sim6d.py` | **Simulierte 6D** – PTP/IP wie die echte Kamera, Sternenhimmel-Livebild, Bulb, Download, RAWs |
@@ -1568,8 +1626,9 @@ Geprüft am 22.11.2026 an der echten 6D (Firmware 1.1.9) mit `studio/ptpusb.py`:
 ### Aufnahme und Live-Stack
 
 - **Fokusantrieb:** an der echten 6D noch nicht ausprobiert – Richtung und Schrittgrößen sind angenommen.
-- **Flats an der echten 6D:** Master-Flat, Auswahl nach Optik und Korrektur sind mit dem Simulator getestet, noch nicht mit
-  einer echten Lichtquelle. Ob die 6D im Modus Av bei Fernauslösung die Belichtungskorrektur übernimmt, ist offen.
+- **Flats an der echten 6D:** Auswahl am Lichtabfall und Korrektur geprüft an drei Sätzen, zwei Optiken und allen Sitzungen
+  bis zum 26.12.2026. Alle drei Sätze sind zu dunkel (8–14 % statt 30–60 %) und rauschen deshalb mehr als nötig. Ob die 6D im
+  Modus Av bei Fernauslösung die Belichtungskorrektur übernimmt, ist offen.
 - **Live-Stack:** mittelt nur (außer „Satelliten entfernen“) – für das Endbild die RAWs stapeln. Der Vordergrund verschmiert,
   weil auf die Sterne ausgerichtet wird.
 - **Uhrzeit:** Datum und Uhrzeit der Masters kommen aus der Kamera – ihre Uhr sollte stimmen.
@@ -1583,7 +1642,7 @@ Geprüft am 22.11.2026 an der echten 6D (Firmware 1.1.9) mit `studio/ptpusb.py`:
 - **Auslese:** erkennt keine gleichmäßige Bewölkung über die ganze Serie und keine einzelnen Satellitenspuren.
 - **Bänder und Gradient:** kann schwache, großflächige Nebel nicht von Dunst unterscheiden – sie müssen eingekreist sein.
 - **Geprüft mit Siril 1.4.5:**
-  - Simulierte Lights, gestapelt mit Darks aus einer anderen Sitzung (von der Darkverwaltung gewählt).
+  - Simulierte Lights, gestapelt mit Darks aus einer anderen Sitzung (von selbst gewählt).
   - Stapeln von 8 echten Lights mit Darks und Bias über das Studio: 21 s; alle 9 Schritte erkannt (Siril meldet
     auf Deutsch, die Schrittmarken im Skript sind sprachunabhängig); 5,1 GB Zwischenbilder gelöscht.
   - Fertig entwickeln eines Siril-Ergebnisses und eines älteren Live-Stacks (dieser wird dabei gedreht), je
@@ -1598,6 +1657,8 @@ Geprüft am 22.11.2026 an der echten 6D (Firmware 1.1.9) mit `studio/ptpusb.py`:
     herum. Mit Siril: dasselbe XISF in 4 s.
   - In der Oberfläche (Chrome ohne Fenster, über das DevTools-Protokoll geklickt): Programmwahl, Fortschritt,
     Ergebnis mit „Mit PixInsight entwickeln“, XISF-Vorschau, keine Fehler in der Konsole.
+- **Geprüft für die Kalibrier-Bibliothek:** alle echten Sitzungen (sieben mit Lights, 11 Sätze) an einer Kopie, in Chrome
+  ohne Fenster: Verwaltung, Schritt 1 jeder Sitzung, Assistent, Live-Stack mit Angebot, Wechsel und Annehmen nach dem Ende.
 - **Geprüft für „Lights auslesen“:** drei echte Sitzungen (50, 24 und 69 Lights); Ansicht, Tasten, Umschalt-Klick,
   Übernehmen und Zurücklegen in Chrome ohne Fenster an einer Kopie der Sitzung.
 - **Geprüft für „Bänder und Gradient entfernen“:** WBPP-Stapel (M42, Milchstraße bei 24 mm) und Live-Stacks;
@@ -1651,6 +1712,25 @@ Geprüft am 22.11.2026 an der echten 6D (Firmware 1.1.9) mit `studio/ptpusb.py`:
   - Laufende Vorschauen (alle N Bilder ein schnelles Ergebnis vom Rechner neben dem Live-Stack) – geplant.
 
 ## 18. Änderungen
+
+**27.12.2026**
+- **Kalibrier-Bibliothek nur nach Daten:** Darks, Flats, Bias und Dark-Flats aller Sitzungen bilden eine Bibliothek. Was zu
+  welchen Lights passt, entscheiden allein die Daten der Bilder; die eigene Sitzung hat keinen Vorrang mehr. Vorher galt das
+  nur für Darks: Flats kamen aus der eigenen Sitzung, ohne Prüfung der Optik, und Sätze anderer Nächte zählten nur, wenn es
+  einen Master gab. Die „Darkverwaltung“ geht darin auf.
+- **Optik am Lichtabfall:** Teleskope melden der Kamera keine Blende und Brennweite. Das Studio vergleicht jetzt den Randabfall
+  am Himmel der Lights mit dem der Flats und erkennt so, was zusammengehört.
+- **Live-Stack:** bindet passende Darks und Bias aus allen Nächten von selbst ein und baut fehlende Masters vorher. Passende
+  Flats bietet er an; nimmt man sie, stapelt er alle Lights damit neu – auch nach dem Ende. Kalibrierung im laufenden Stapel
+  wechselbar, bei anderer ISO oder Zeit wählt er neu.
+- **Nachstacken** fragt nach, wenn noch der Stapel einer anderen Sitzung läuft, und nimmt kein Light doppelt.
+- **Serien** laden die RAWs von Darks, Bias und Flats in der Vorgabe auf den Mac. Vorher blieben sie auf der Karte und fehlten
+  der Bibliothek.
+- **Behoben:** Kalibrierbilder zweier Sitzungen mit gleichen Kameranamen (`IMG_0001`) hätten den Export für WBPP abgebrochen.
+- **Strichspuren und starke Unschärfe** erkennt die Prüfung jetzt auch, wenn die ganze Serie betroffen ist, und das Studio
+  sagt es vor dem Stapeln. Vorher verglich sie nur untereinander: Bei 50 Lights ohne Nachführung (Orion, 26.12.2026) sah
+  sie die Striche deshalb nicht, und WBPP brach mit „Unable to find an initial linear transformation“ ab. Schon gespeicherte
+  Prüfungen gelten nach den neuen Grenzen, auch die Meldung von WBPP ist jetzt verständlich.
 
 **22.12.2026**
 - **Lights auslesen:** Die Prüfung vergleicht jetzt Himmel, Sternlicht, Schärfe und Form der Sterne mit den anderen

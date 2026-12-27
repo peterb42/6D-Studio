@@ -160,12 +160,14 @@ class TestRechner(unittest.TestCase):
         old = write(os.path.join(base, "lights", "LIGHT_M31_20261120-2300_ISO800_60s_f4_0001.CR2"), 100, age=60)
         write(os.path.join(base, "lights", "LIGHT_M31_20261120-2301_ISO800_60s_f4_0002.CR2"), 100)  # lädt noch
         write(os.path.join(base, "lights", "LIGHT_M31_20261120-2300_ISO800_60s_f4_0001.JPG"), 100, age=60)
-        write(os.path.join(base, "darkflats", "DARKFLAT_M31_x_0001.CR2"), 100, age=60)
+        for i in (1, 2, 3):                                               # Darks einer anderen Nacht
+            write(os.path.join(out, "Astro", "2026-11-19_Darks", "darks", "DARK_x_000%d.CR2" % i), 100, age=60)
         wanted = rechner.live_files(out, "2026-11-20_M31", None)          # wie der Export (frame_sets)
-        self.assertEqual(sorted(wanted), ["Rohbilder/Dark/M31_x_0001_DARK.CR2",
-                                          "Rohbilder/Light/M31_20261120-2300_ISO800_60s_f4_0001_LIGHT.CR2"])
+        self.assertEqual(sorted(wanted), ["Rohbilder/Dark/x_000%d_DARK.CR2" % i for i in (1, 2, 3)]
+                         + ["Rohbilder/Light/M31_20261120-2300_ISO800_60s_f4_0001_LIGHT.CR2"])
         self.assertEqual(wanted["Rohbilder/Light/M31_20261120-2300_ISO800_60s_f4_0001_LIGHT.CR2"], old)
-        self.assertEqual(rechner.recent_sessions(out), ["2026-11-20_M31"])
+        self.assertEqual(rechner.recent_sessions(out), ["2026-11-19_Darks", "2026-11-20_M31"])
+        self.assertEqual(rechner.live_files(out, "2026-11-19_Darks", None), {})    # ohne Lights: gehen mit M31 hoch
         self.assertEqual(rechner.recent_sessions(out, now=time.time() + 13 * 3600), [])
         self.assertEqual(rechner.frame_label("Rohbilder/Dark/a.CR2"), "Darks")
 

@@ -304,15 +304,20 @@ class TestStudioMitSimulator(unittest.TestCase):
             with self.assertRaisesRegex(studio.CameraError, "Bias"):
                 st.act_series_start({"type": "dark", "target": "Stack", "count": 3, "master": True})
             self.assertFalse(st.series["active"])
-            # Master noch einmal aus dem Ordner der Darks (z. B. von der Karte kopiert)
-            st.act_library_build({"session": os.path.basename(s["session"]), "kind": "dark"})
-            dark = self.wait_master()[0]
-            self.assertEqual((dark["kind"], dark["n"]), ("dark", 3))
+            # Master der Darks weg (z. B. RAWs von Hand von der Karte kopiert): von den Rohbildern neu bauen
+            session = os.path.basename(s["session"])
             info = st.library_info()
-            self.assertGreaterEqual(len(info["masters"]), 2)
+            old = next(x for x in info["sets"] if x["kind"] == "dark" and x["session"] == session)
+            self.assertEqual((old["raw"], old["stale"]), (3, False))
             self.assertTrue(any(src["dark"] >= 3 for src in info["sources"]))
-            st.act_library_delete({"id": dark["id"]})
-            self.assertIsNone(st.library.get(dark["id"]))
+            st.library.delete(old["master"])
+            new = next(x for x in st.library_info()["sets"] if x["id"] == old["id"])
+            self.assertEqual((new["master"], new["stale"]), (None, True))
+            self.assertEqual(st.act_calib_build({"id": old["id"]}), {"count": 1})
+            dark = self.wait_master()[0]
+            self.assertEqual((dark["kind"], dark["n"], dark["id"]), ("dark", 3, old["master"]))
+            with self.assertRaisesRegex(studio.CameraError, "aktuell"):
+                st.act_calib_build({"id": old["id"]})
         finally:
             cam.args.raw, cam.cap = False, False
             cam.set_mode("B")
@@ -353,7 +358,7 @@ class TestStudioMitSimulator(unittest.TestCase):
             self.assertEqual(flat2["flatcal"], df["name"])
             flats = [e for e in st.library.list() if e["kind"] == "flat" and e["source"] == session]
             self.assertEqual([e["name"] for e in flats], [flat2["name"]])          # alter Master-Flat ersetzt
-            # Lights mit derselben Optik: der Live-Stack nimmt den Flat von selbst
+            # Lights mit derselben Optik: der Live-Stack bietet die Flats an und stapelt nach dem Ja alles damit neu
             cam.cap = False
             cam.set_mode("B")
             self.assertTrue(wait_for(lambda: st.is_bulb_mode(), 5))
@@ -363,7 +368,20 @@ class TestStudioMitSimulator(unittest.TestCase):
             live = st.live
             self.assertTrue(wait_for(lambda: live.status()["frames"] + live.status()["rejected"] >= 2
                                      and not live.status()["busy"], 30))
+            self.assertTrue(wait_for(lambda: live.status()["offers"], 20), live.status())
+            offer = live.status()["offers"][0]
+            self.assertEqual((offer["session"], offer["master"], offer["fits"], live.status()["calib"]["flat"]),
+                             (session, flat2["id"], True, None))
+            self.assertIn(offer["id"], st.library_info()["match"])                  # ✓ in der Bibliothek
+            with self.assertRaisesRegex(studio.CameraError, "nicht gefunden"):
+                st.act_live_use({"kind": "flat", "choice": "gibt/es/nicht"})
+            with self.assertRaisesRegex(studio.CameraError, "nicht gefunden"):      # ein Flat ist kein Dark
+                st.act_live_use({"kind": "dark", "choice": offer["id"]})
+            self.assertEqual(st.act_live_use({"kind": "flat", "choice": offer["id"]}), {"count": 2})
+            self.assertTrue(wait_for(lambda: live.status()["frames"] + live.status()["rejected"] >= 2
+                                     and not live.status()["busy"], 30))
             self.assertEqual(live.status()["calib"]["flat"], flat2["name"])
+            self.assertTrue(any("2 Lights werden neu gestapelt" in x for x in self.logs))
             st.act_live_stop({})
             self.assertTrue(wait_for(lambda: live.status()["done"], 20))
             titles = [i["title"] for i in live.status()["analysis"]["items"]]
@@ -674,28 +692,31 @@ class TestStudioMitSimulator(unittest.TestCase):
         cam.objects[old] = ("IMG_0001.CR2", b"alt", "20251118T223000.0")
         try:
             self.run_series(type="light", target="Karte", count=1, exposure=1, pause=0, download="raw")
-            s = self.run_series(type="dark", target="Karte", count=3, exposure=1, pause=0, download="none")
+            s = self.run_series(type="dark", target="Karte", count=4, exposure=1, pause=0, download="none")
             name = os.path.basename(s["session"])
             rows = [r for r in self.csv_rows(s) if r["typ"] == "Dark" and r["datei"].endswith(".CR2")]
-            self.assertEqual([r["kameradatei"] for r in rows], ["IMG_9999.CR2", "IMG_0001.CR2", "IMG_0002.CR2"])
-            self.assertEqual(st.gallery_session("studio", name)["on_card"], {"dark": 3})
+            self.assertEqual([r["kameradatei"] for r in rows], ["IMG_9999.CR2"] + ["IMG_000%d.CR2" % i
+                                                                                   for i in (1, 2, 3)])
+            self.assertEqual(st.gallery_session("studio", name)["on_card"], {"dark": 4})
 
             card = dict(cam.objects)
-            gone = next(h for h, o in cam.objects.items() if o[0] == "IMG_0002.CR2")     # an der Kamera gelöscht
+            gone = next(h for h, o in cam.objects.items() if o[0] == "IMG_0003.CR2")     # an der Kamera gelöscht
             lost = cam.objects.pop(gone)
             st.act_gallery_fetch({"session": name})
             self.assertTrue(wait_for(lambda: not st.gallery_job["active"], 30), st.gallery_job)
             job = st.gallery_job
-            self.assertEqual((job["error"], job["loaded"], job["kind"]), (None, 2, "fetch"))
-            self.assertIn("1 von 3 Bildern sind nicht auf der Karte", job["warnings"][0])
-            for r in rows[:2]:
+            self.assertEqual((job["error"], job["loaded"], job["kind"]), (None, 3, "fetch"))
+            self.assertIn("1 von 4 Bildern sind nicht auf der Karte", job["warnings"][0])
+            for r in rows[:3]:
                 with open(os.path.join(s["folder"], r["datei"]), "rb") as f:
                     data = f.read()
                 self.assertIn(data, [o[1] for h, o in card.items() if h != old and o[0] == r["kameradatei"]])
             self.assertEqual([r["geladen"] for r in self.csv_rows(s) if r["datei"].endswith(".CR2")],
-                             ["ja", "ja", "ja", studio.astro.NOT_FOUND])
+                             ["ja", "ja", "ja", "ja", studio.astro.NOT_FOUND])
             sm = st.gallery_session("studio", name)
-            self.assertEqual((sm["on_card"], sm["not_found"], sm["calib"]["dark"]["n"]), ({}, {"dark": 1}, 2))
+            self.assertEqual((sm["on_card"], sm["not_found"], sm["calib"]["dark"]["n"]), ({}, {"dark": 1}, 3))
+            if studio.imaging.missing() is None:                       # auch dafür entsteht der Master von selbst
+                self.assertEqual(self.wait_master()[0]["n"], 3)
 
             st.act_gallery_fetch({"session": name})                    # fehlt weiterhin: klare Meldung
             self.assertTrue(wait_for(lambda: not st.gallery_job["active"], 30))
@@ -768,7 +789,7 @@ class TestStudioMitSimulator(unittest.TestCase):
             st.act_bulb_stop({})                    # das Bild abwarten: sonst zählt es zur nächsten Serie
             self.assertTrue(wait_for(lambda: st.photos and st.photos[0] is not shot, 20))
 
-    # ---------- Darkverwaltung
+    # ---------- Verwaltung der Kalibrierbilder
     @unittest.skipUnless(studio.imaging.missing() is None, "braucht numpy und rawpy (venv)")
     def test_9j_darks_nach_bedarf_aufnehmen_und_verwalten(self):
         """Lights ohne passende Darks → Bedarf → Aufnahme mit deren ISO und Zeit → von selbst gewählt."""
@@ -778,54 +799,54 @@ class TestStudioMitSimulator(unittest.TestCase):
         try:
             s = self.run_series(type="light", target="Bedarf", count=3, exposure=2, pause=0, download="raw")
             name = os.path.basename(s["session"])
-            d = st.gallery_session("studio", name)["dark"]
-            self.assertEqual((d["fits"], d["set"], d["needed"], d["need"]["iso"], d["need"]["exposure"]),
-                             (False, None, True, 1600, 2.0))
+            sm = st.gallery_session("studio", name)
+            d, need = sm["calib"]["dark"], sm["need"]
+            self.assertEqual((d["fits"], d["set"], d["state"], need["needs_darks"], need["iso"], need["exposure"]),
+                             (False, None, "warn", True, 1600, 2.0))
             self.assertIn("Keine passenden Darks für ISO 1600 · 2 s", d["text"])
             self.use_iso("3200")                                        # die Kamera steht inzwischen woanders
 
             cam.cap, cam.ambient, n = True, 5.0, len(self.logs)         # noch zu kalt: wird gemeldet
-            s = self.run_series(type="dark", target="Darks", count=3, exposure=77, pause=0, need=d["need"])
+            s = self.run_series(type="dark", target="Darks", count=3, exposure=77, pause=0, need=need)
             self.assertEqual((s["exposure"], s["master"], s["download"], len(s["dark_temps"])), (2.0, True, "raw", 3))
             self.assertEqual(studio.fmt_iso(st.props[studio.P_ISO]), "1600")
             self.assertTrue(any("noch zu kalt" in x for x in self.logs[n:]))
             self.wait_master()
-            d = st.gallery_session("studio", name)["dark"]
+            d = st.gallery_session("studio", name)["calib"]["dark"]
             self.assertEqual((d["fits"], d["nearest"]["session"]), (False, os.path.basename(s["session"])))
 
             cam.ambient = 21.0                                           # jetzt warm genug: eigener Satz
-            s = self.run_series(type="dark", target="Darks", count=3, pause=0, need=d["need"])
+            s = self.run_series(type="dark", target="Darks", count=3, pause=0, need=need)
             warm = self.wait_master()
             self.assertEqual([m["n"] for m in warm], [3])
-            sm = st.gallery_session("studio", name)
-            d, dn = sm["dark"], os.path.basename(s["session"])
-            self.assertEqual((d["fits"], d["own"], d["set"]["session"], d["set"]["master"]),
-                             (True, False, dn, warm[0]["id"]))
-            self.assertEqual((sm["calib"]["dark"]["n"], sm["calib"]["dark"]["from"]), (3, dn))
-            info = st.darks_info("studio")
+            d, dn = st.gallery_session("studio", name)["calib"]["dark"], os.path.basename(s["session"])
+            self.assertEqual((d["state"], d["set"]["session"], d["set"]["master"], d["n"], d["from"]),
+                             ("ok", dn, warm[0]["id"], 3, dn))
+            info = st.calib_info("studio")
+            self.assertTrue(info["own"])
             mine = [x for x in info["sets"] if x["session"] == dn and x["iso"] == 1600]
-            self.assertEqual([(x["n"], x["master_missing"]) for x in mine], [(3, False)] * 2)
+            self.assertEqual([(x["n"], x["stale"]) for x in mine], [(3, False)] * 2)
             self.assertEqual([x["used_by"] for x in mine], [[], [name]])
+            row = next(n for n in info["needs"] if n["session"] == name)
+            self.assertEqual((row["calib"]["dark"]["set"]["id"], row["lights"]), (mine[1]["id"], 3))
 
-            # der Satz wächst (2 einzelne Darks, kein eigener Master) → veraltet → neu bauen ersetzt den alten
-            self.run_series(type="dark", target="Darks", count=2, exposure=2, pause=0, download="raw")
-            x = [x for x in st.darks_info("studio")["sets"] if x["id"] == mine[1]["id"]][0]
-            self.assertEqual((x["n"], x["master_missing"]), (5, True))
+            # der Satz wächst (2 Darks mehr, zu wenige für einen Master) → überholt → neu bauen ersetzt den alten
             before = len(st.library.list())
-            self.assertEqual(st.act_darks_build({"id": x["id"]}), {"count": 1})
-            self.assertTrue(wait_for(lambda: not st.master_job["active"] and st.master_job["results"], 30))
-            x = [x for x in st.darks_info("studio")["sets"] if x["id"] == mine[1]["id"]][0]
-            self.assertEqual((x["n"], x["master_missing"], len(st.library.list())), (5, False, before))
-            with self.assertRaisesRegex(studio.CameraError, "aktuell"):
-                st.act_darks_build({"id": x["id"]})
+            self.run_series(type="dark", target="Darks", count=2, exposure=2, pause=0, download="raw")
+            x = [x for x in st.calib_info("studio")["sets"] if x["id"] == mine[1]["id"]][0]
+            self.assertEqual((x["n"], x["stale"]), (5, True))
+            self.assertEqual(st.act_calib_build({"id": x["id"]}), {"count": 1})
+            self.assertEqual(self.wait_master()[0]["n"], 5)
+            x = [x for x in st.calib_info("studio")["sets"] if x["id"] == mine[1]["id"]][0]
+            self.assertEqual((x["n"], x["stale"], len(st.library.list())), (5, False, before))
 
             # Toleranz: mit ±20 °C passt auch der kalte Satz, gewählt bleibt der nähere
-            st.act_darks_tol({"tol": 20})
+            st.act_calib_tol({"tol": 20})
             self.assertEqual(st.library_info()["dark_tol"], 20)
-            self.assertEqual(st.gallery_session("studio", name)["dark"]["set"]["id"], x["id"])
-            moved = st.act_darks_remove({"id": x["id"]})
+            self.assertEqual(st.gallery_session("studio", name)["calib"]["dark"]["set"]["id"], x["id"])
+            moved = st.act_calib_remove({"id": x["id"]})
             self.assertEqual(moved, {"moved": 5})
-            d = st.gallery_session("studio", name)["dark"]
+            d = st.gallery_session("studio", name)["calib"]["dark"]
             self.assertEqual((d["fits"], d["set"]["id"]), (True, mine[0]["id"]))
             self.assertIsNone(st.library.get(x["master"]))
             self.assertEqual(len(os.listdir(os.path.join(s["session"], "verworfen", "darks"))), 5)   # zurücklegbar
@@ -848,6 +869,8 @@ class TestStudioMitSimulator(unittest.TestCase):
                           ({"iso": 123, "exposure": 30}, "lässt sich an der Kamera gerade nicht")):
             with self.assertRaisesRegex(studio.CameraError, msg):
                 st.act_series_start(dict(start, need=need))
+        with self.assertRaisesRegex(studio.CameraError, "Moduswahlrad auf M"):       # Bias mit der ISO der Lights
+            st.act_series_start(dict(start, type="bias", need={"iso": 800, "exposure": 60}))
         try:
             cam.set_mode("M")
             self.assertTrue(wait_for(lambda: not st.is_bulb_mode() and st.avail.get(studio.P_SHUTTER), 5))
@@ -864,12 +887,13 @@ class TestStudioMitSimulator(unittest.TestCase):
         self.assertFalse(st.series_active())
         for body in ({"tol": "warm"}, {"tol": 0}, {"tol": 50}):
             with self.assertRaises(studio.CameraError):
-                st.act_darks_tol(body)
+                st.act_calib_tol(body)
         with self.assertRaisesRegex(studio.CameraError, "nicht gefunden"):
-            st.act_darks_remove({"id": "../x"})
+            st.act_calib_remove({"id": "../x"})
 
     @unittest.skipUnless(studio.imaging.missing() is None, "braucht numpy und rawpy (venv)")
     def test_9l_darks_im_modus_m_stellt_iso_und_zeit(self):
+        """Nach dem Bedarf einer Sitzung stellt das Studio für Darks ISO und Zeit ein, für Bias nur die ISO."""
         st, cam = self.st, self.cam
         cam.args.raw, cam.cap = True, True
         try:
@@ -879,6 +903,9 @@ class TestStudioMitSimulator(unittest.TestCase):
                                 need={"iso": 400, "exposure": 1.3, "temp": None})
             e = self.wait_master()[0]
             self.assertEqual((s["done"], e["iso"], round(e["exposure"], 1)), (3, 400, 1.3))
+            s = self.run_series(type="bias", target="Bias", count=3, pause=0, need={"iso": 800, "exposure": 30})
+            e = self.wait_master()[0]
+            self.assertEqual((e["kind"], e["iso"], cam.props[sim.P_SHUTTER]), ("bias", 800, max(sim.SHUTTER_CODES)))
         finally:
             cam.args.raw, cam.cap = False, False
             cam.set_mode("B")

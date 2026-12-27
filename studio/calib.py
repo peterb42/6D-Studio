@@ -16,16 +16,8 @@ Master-Flat: von jedem Flat wird der Master-Dark-Flat abgezogen (sonst der Maste
 Schwarzwert), dann wird jedes Flat auf die Helligkeit des ersten gebracht – im Modus Av schwankt die Zeit. Der
 Master bleibt in ADU (ohne Offset); der Live-Stack normiert ihn je Farbkanal auf 1 (wie Sirils -equalize_cfa).
 
-Auswahl (gleiche Kamera und Bildgröße vorausgesetzt):
-  * Bias: gleiche ISO, das neueste.
-  * Dark: gleiche ISO. Zuerst gleiche Belichtungszeit (±5 %), dann die nächste Temperatur, dann das neueste.
-    Höchstens dark_tol °C (Vorgabe 5) neben dem Light – außer mit Dark-Optimierung: dann gleicht der Faktor k
-    Temperatur und Zeit aus (0,5- bis 4-fach), gleiche Zeit zuerst. Für das Stapeln von Sitzungen: darks.py.
-  * Flat zu einem Light: gleiche Optik – Blende, Brennweite und Objektiv müssen passen, soweit beide sie kennen;
-    vollständig bekannte Optik zuerst, dann das neueste. ISO und Zeit spielen keine Rolle.
-  * Dark-Flat zu Flats: gleiche ISO, Zeit ±25 % (Av schwankt), nächste Temperatur, das neueste.
+Welcher Master zu welchen Bildern passt, entscheidet saetze.py – nur nach den Daten der Bilder.
 """
-import collections
 import datetime
 import json
 import os
@@ -84,28 +76,15 @@ def optics_label(o):
 def flat_level(path):
     """Helligkeit eines RAW-Flats als Anteil bis zur Sättigung (Mitte des Bilds) – für die Rückmeldung beim
     Aufnehmen. Ideal 0,3–0,6; Av belichtet ohne Korrektur meist zu dunkel (~0,15)."""
-    f = imaging.load_raw(path)
+    return frame_level(imaging.load_raw(path))
+
+
+def frame_level(f):
     h, w = f.data.shape
     y0, x0 = h // 6 * 2, w // 6 * 2                   # gerade: Bayer-Muster bleibt ausgerichtet
     core = f.data[y0:h - y0, x0:w - x0]
     level = max(float(np.median(core[i::4, j::4])) for i in (0, 1) for j in (0, 1))    # hellster Farbkanal
     return max(0.0, (level - f.black) / max(f.white - f.black, 1.0))
-
-
-def _exposure_class(dark_exp, light_exp, optimize):
-    """0 = gleiche Zeit, 1/2 = andere Zeit (nur mit Optimierung), 3 = Zeit des Lights unbekannt, None = passt nicht."""
-    if not light_exp:
-        return 3
-    if not dark_exp:
-        return None
-    r = dark_exp / light_exp
-    if abs(r - 1) <= 0.05:
-        return 0
-    if optimize and 1 < r <= 4:
-        return 1
-    if optimize and 0.5 <= r < 1:
-        return 2
-    return None
 
 
 class Library:
@@ -188,38 +167,6 @@ class Library:
         os.remove(self.path(mid))
         self.changed()
 
-    def best(self, kind, iso=None, exposure=None, temp=None, shape=None, model=None, optimize=False, optics=None):
-        """Passender Master – Regeln siehe oben. shape = (Höhe, Breite) der CFA-Daten; optics = Blende, Brennweite,
-        Objektiv des Lights (nur für Flats)."""
-        found, tol = [], self.dark_tol
-        for e in sorted(self.list(), key=lambda e: e["date"] or "", reverse=True):     # neueste zuerst
-            if e["kind"] != kind or (kind != "flat" and e["iso"] != iso):
-                continue
-            if shape and (e["h"], e["w"]) != tuple(shape):
-                continue
-            if model and e["model"] and e["model"] != model:
-                continue
-            if kind == "flat":
-                wrong, unknown = optics_mismatch(optics or {}, e)
-                if wrong:
-                    continue
-                found.append(((unknown, 0), e))
-                continue
-            if kind == "dark":
-                cls = _exposure_class(e["exposure"], exposure, optimize)
-            elif kind == "darkflat":
-                cls = 0 if not exposure or (e["exposure"] and abs(e["exposure"] / exposure - 1) <= DARKFLAT_TOL) \
-                    else None
-            else:
-                cls = 0
-            if cls is None:
-                continue
-            dt = abs(e["temp"] - temp) if temp is not None and e["temp"] is not None else 99.0
-            if kind == "dark" and not optimize and tol < dt < 99:
-                continue                                 # zu kalt oder zu warm, und nichts gleicht es aus
-            found.append(((cls, round(dt)), e))
-        return min(found, key=lambda f: f[0])[1] if found else None
-
 
 # ---------------------------------------------------------------- Quellen für Masters und Live-Stack
 def sources(astro_dir):
@@ -252,22 +199,6 @@ def source_files(astro_dir, session, folder):
 
 
 # ---------------------------------------------------------------- Master erstellen
-def group_frames(paths, by_exposure=True):
-    """RAWs nach ISO und Belichtungszeit gruppieren → [(ISO, Zeit, [(Pfad, Metadaten), …]), …], größte zuerst.
-    Zeiten ab 1 s auf ganze Sekunden (Bulb schwankt ein wenig). by_exposure=False: nur nach ISO."""
-    groups = collections.OrderedDict()
-    for p in paths:
-        if imaging.kind_of(p) != "raw":
-            continue
-        m = imaging.read_meta(p)
-        exp = m["exposure"]
-        if exp and exp >= 1:
-            exp = float(round(exp))
-        key = (m["iso"], round(exp, 6) if by_exposure and exp else None)
-        groups.setdefault(key, []).append((p, m))
-    return sorted(((k[0], k[1], v) for k, v in groups.items()), key=lambda g: -len(g[2]))
-
-
 def _robust(a):
     sample = a.ravel()[::97]
     med = float(np.median(sample))
@@ -281,15 +212,6 @@ def _trim_correction(n):
         return 1.0
     x = np.sort(np.random.default_rng(0).normal(size=(20000, n)), axis=1)[:, 1:-1]
     return float(1 / np.sqrt(x.var(axis=1).mean()))
-
-
-def _flat_calibration(library, meta, exposure, shape):
-    """Was von Flats abgezogen wird: Master-Dark-Flat, sonst Master-Bias gleicher ISO, sonst (None) der Schwarzwert."""
-    for kind in ("darkflat", "bias"):
-        e = library.best(kind, meta["iso"], exposure, meta["temp"], shape, meta["model"])
-        if e:
-            return imaging.read_fits(library.path(e["id"]))[0], e["name"]
-    return None, None
 
 
 def _center_level(x):
@@ -314,9 +236,12 @@ def _tag(value, unit_fmt):
     return unit_fmt % value if value else None
 
 
-def build_master(library, kind, frames, progress=None, log=print, exposure=None, source=None):
-    """Master aus RAW-Dateien einer Gruppe (siehe group_frames). progress(phase, fertig, gesamt).
-    source: Sitzungsordner (steht im FITS-Kopf, damit ein Master-Flat später ersetzt werden kann).
+def build_master(library, kind, frames, progress=None, log=print, exposure=None, source=None, flatcal=None,
+                 replace=()):
+    """Master aus RAW-Dateien [(Pfad, Metadaten), …], meist einem Satz (saetze.py). progress(phase, fertig, gesamt).
+    source: Sitzungsordner (steht im FITS-Kopf, damit der Master zu seinen Rohbildern findet).
+    flatcal: Bibliothekseintrag, der von Flats abgezogen wird (Master-Dark-Flat oder -Bias), sonst der Schwarzwert.
+    replace: überholte Masters derselben Bilder – sie verschwinden erst, wenn der neue fertig gerechnet ist.
     → Eintrag der Bibliothek."""
     problem = imaging.missing()
     if problem:
@@ -335,16 +260,16 @@ def build_master(library, kind, frames, progress=None, log=print, exposure=None,
     info = KINDS[kind]
     t0 = time.time()
     flat = kind == "flat"
-    cal, flatcal, scales = None, None, []
+    cal, scales = None, []
 
     def load(i, path):
         """RAW laden; Flats: Kalibrierung abziehen und auf die Helligkeit des ersten Flats bringen."""
         nonlocal cal, flatcal
         f = imaging.load_raw(path)
         if flat:
-            if i == 0 and not scales:
-                cal, flatcal = _flat_calibration(library, metas[0], exposure, f.data.shape)
-                if cal is not None and cal.shape != f.data.shape:
+            if i == 0 and not scales and flatcal:
+                cal = imaging.read_fits(library.path(flatcal["id"]))[0]
+                if cal.shape != f.data.shape:
                     cal, flatcal = None, None
             f.data -= cal if cal is not None else np.float32(f.black)
             if len(scales) <= i:
@@ -435,6 +360,10 @@ def build_master(library, kind, frames, progress=None, log=print, exposure=None,
     stamp = when.replace("-", "").replace(":", "").replace(" ", "-")[:13]
     parts += ["n%d" % n, stamp]
     os.makedirs(library.folder(kind), exist_ok=True)
+    for mid in replace:
+        if os.path.exists(library.path(mid)):
+            os.remove(library.path(mid))
+            log("Ersetzt: %s" % os.path.basename(mid))
     name = "_".join(parts)
     path = os.path.join(library.folder(kind), name + ".fits")
     k = 2
@@ -457,7 +386,8 @@ def build_master(library, kind, frames, progress=None, log=print, exposure=None,
         ("LENS", optics["lens"], "Objektiv"),
         ("FLATLVL", level, "Helligkeit der Flats (Anteil bis Saettigung)"),
         ("VIGNET", vignette, "Lichtabfall Ecken gegen Mitte"),
-        ("FLATCAL", (flatcal or "Schwarzwert %d" % first.black) if flat else None, "von den Flats abgezogen"),
+        ("FLATCAL", (flatcal["name"] if flatcal else "Schwarzwert %d" % first.black) if flat else None,
+         "von den Flats abgezogen"),
         ("SOURCE", source, "Sitzungsordner"), ("FIRSTIMG", os.path.basename(frames[0][0]), "erstes Bild"),
         ("CREATOR", "6D Studio", ""), ("DATE", datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), "erstellt"),
     ]
@@ -467,7 +397,7 @@ def build_master(library, kind, frames, progress=None, log=print, exposure=None,
     if flat:
         extra = " · %s · Helligkeit %d %% · Ecken %d %% dunkler · abgezogen: %s" % (
             optics_label(optics), round(100 * level), round(100 * (vignette or 0)),
-            flatcal or "Schwarzwert")
+            flatcal["name"] if flatcal else "Schwarzwert")
         if not FLAT_LEVEL[0] <= level <= FLAT_LEVEL[1]:
             log("⚠️ Flats %s belichtet (%d %%) – ideal 30–60 %%" % ("zu dunkel" if level < FLAT_LEVEL[0] else "zu hell",
                                                                  round(100 * level)))

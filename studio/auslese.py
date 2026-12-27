@@ -9,6 +9,7 @@ Sternform. Bewertet wird im Vergleich mit den anderen Lights desselben Bildfelds
                  nicht heller, aber die Sterne schwächer; ebenso Tau auf der Linse.
   * verdeckt     Anteil der Felder, die viel dunkler sind (Dach, Baum, Kuppel).
   * Schärfe und Form der Sterne (Wind, Fokus, Nachführung), Himmelshelligkeit insgesamt.
+Ohne Vergleich gilt: Sind die Sterne Striche oder Scheiben, ist das Bild unbrauchbar – auch wenn alle so aussehen.
 
 Was sich so nicht erkennen lässt: gleichmäßige Bewölkung über die ganze Serie (es fehlt der Vergleich) und einzelne
 Flugzeug- oder Satellitenspuren (die verwirft das Stapeln ohnehin pixelweise).
@@ -28,6 +29,9 @@ WORKERS = 3                     # Bilder gleichzeitig (je ~300 MB)
 CLOUD_MIN = 0.08                # ab 8 % heller als der klare Himmel gilt ein Feld als bewölkt …
 DARK_MIN = 0.25                 # … ab 25 % dunkler als verdeckt
 MIN_GROUP = 3                   # so viele gleichartige Lights braucht der Vergleich
+# Feste Grenzen, gemessen im 7×7-Fenster von find_stars. Gute Nächte: Sternform 1,1–1,2 und FWHM 1,8–2,0 px
+TRAILS = 2.0                    # Sternform: ab hier Striche, zum Ausrichten finden WBPP und Siril sie nicht mehr
+BLUR = 4.0                      # FWHM (px): ab hier Scheiben – 10 px breit im vollen Bild
 # Grenzen: Anteil bewölkt, Sternlicht, Anteil verdeckt; FWHM, Sternform und Himmel als Vielfaches des Üblichen
 LEVELS = {
     "locker": {"clouds": 0.30, "light": 0.60, "dark": 0.15, "fwhm": 1.5, "elong": 1.5, "sky": 1.7},
@@ -217,6 +221,29 @@ def star_light(ms, best):
     return np.minimum(light / top, 1.0) if top > 0 else light
 
 
+def unusable(m):
+    """Unbrauchbar, egal wie die übrigen Bilder aussehen → Grund oder None."""
+    if (m["elong"] or 0) >= TRAILS:
+        return "Strichspuren (%.1f : 1) – Nachführung aus?" % m["elong"]
+    if (m["fwhm"] or 0) >= BLUR:
+        return "Sterne stark unscharf (FWHM %.1f px) – Fokus?" % m["fwhm"]
+    return None
+
+
+def hopeless(ms, sample_of=0):
+    """Ist kein einziges Bild brauchbar, lässt sich nichts ausrichten → Satz dazu, sonst "". sample_of: Die Bilder sind
+    nur eine Stichprobe aus so vielen."""
+    why = [unusable(m) for m in ms]
+    if not why or not all(why):
+        return ""
+    trails = 2 * sum(w.startswith("Strich") for w in why) >= len(why)
+    where = "allen %d Lights" % len(why) if len(why) > 1 else "diesem Light"
+    if sample_of > len(why):
+        where += " der Stichprobe (von %d)" % sample_of
+    return "In %s sind die Sterne %s. So lässt sich nichts ausrichten und stapeln." % (
+        where, "Striche – die Nachführung lief nicht mit" if trails else "stark unscharf – der Fokus stimmte nicht")
+
+
 def evaluate(ms, fields, main):
     """Messwerte vergleichen → je Bild {clouds, dark, light, sky, map, …} (Anteile 0 … 1; None = kein Vergleich)."""
     out = [{"clouds": None, "dark": None, "light": None, "sky": None, "map": None, "usual": None} for _ in ms]
@@ -229,7 +256,8 @@ def evaluate(ms, fields, main):
         clouds, dark = (excess > limit).mean((1, 2)), (excess < -DARK_MIN).mean((1, 2))
         light = star_light(part, clearest(part, clouds + dark))
         level = np.array([float(np.median(m["sky"])) for m in part])
-        usual = {k: float(np.median([m[k] for m in part if m[k]] or [0])) for k in ("fwhm", "elong")}
+        fine = [m for m in part if not unusable(m)] or part
+        usual = {k: float(np.median([m[k] for m in fine if m[k]] or [0])) for k in ("fwhm", "elong")}
         usual["sky"] = float(np.percentile(level, 25))
         for n, i in enumerate(idx):
             # Raster als Ziffern: 0 = klar, 9 = mindestens doppelt so hell, „d“ = verdeckt
@@ -247,6 +275,8 @@ def judge(m, field, main, e, level=DEFAULT_LEVEL):
         return ["nicht lesbar"]
     if field is None:
         return ["kaum Sterne (%d)" % m["stars"]]
+    if unusable(m):
+        return [unusable(m)]
     if field != main:
         return ["anderer Bildausschnitt"]
     lim, why, u = LEVELS[level], [], e["usual"]

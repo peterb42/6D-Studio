@@ -26,13 +26,13 @@ JPEGs: ab Schritt 4 – ohne Kalibrierung, JPEGs sind nicht linear.
 import collections
 import itertools
 import os
-import queue
 import threading
 import time
 
 import astro
 import calib
 import imaging
+import saetze
 from imaging import np
 
 MIN_STARS = 6               # weniger zugeordnete Sterne → Bild verwerfen
@@ -442,33 +442,50 @@ def shrink(img, covered, width=DISPLAY_W):
 
 
 # ---------------------------------------------------------------- Stapel
-class LiveStack:
-    """Nimmt Bilddateien an (add), rechnet sie in einem eigenen Thread ein und hält das Anzeigebild bereit."""
+def same_data(a, b):
+    """Gleiche ISO und Zeit (oder unbekannt): Dann gelten für zwei Lights dieselben Bias und Darks."""
+    if a.get("iso") and b.get("iso") and a["iso"] != b["iso"]:
+        return False
+    return not a.get("exposure") or not b.get("exposure") or saetze.same_exposure(a["exposure"], b["exposure"])
 
-    OPTIONS = {"bias": "auto", "dark": "auto", "flat": "auto", "optimize": True, "hotpixels": True,
+
+class LiveStack:
+    """Nimmt Bilddateien an (add), rechnet sie in einem eigenen Thread ein und hält das Anzeigebild bereit.
+
+    Kalibrierung: Bias und Dark holt der finder (saetze.Finder) beim ersten RAW nach dessen Daten aus allen Sitzungen,
+    und noch einmal, sobald ein Light eine andere ISO oder Zeit hat.
+    Passende Flats werden angeboten („ask“, status()["offers"]), nicht von selbst genommen: Seit den Flats kann sich
+    Staub bewegt haben oder die Kamera gedreht sein, das sieht man den Bildern nicht an. use() nimmt ein Angebot an und
+    stapelt alle bisherigen Lights damit neu – auch noch, wenn der Stapel schon beendet ist."""
+
+    OPTIONS = {"bias": "auto", "dark": "auto", "flat": "ask", "optimize": True, "hotpixels": True,
                "satellites": True, "stretch": 0.25, "black": -2.8, "flatten": True}
     ANALYZE_EVERY = 10          # Bildanalyse nach so vielen Bildern (und am Ende)
+    LOOK_AT = (1, 3, 10)        # nach so vielen Bildern Angebote suchen – mit mehr Himmel misst es sich sicherer
 
-    def __init__(self, library, out_dir, options=None, log=print, name="Live-Stack"):
+    def __init__(self, finder, out_dir, options=None, log=print, name="Live-Stack"):
         problem = imaging.missing()
         if problem:
             raise RuntimeError(problem)
-        self.library, self.out_dir, self.log, self.name = library, out_dir, log, name
+        self.finder, self.out_dir, self.log, self.name = finder, out_dir, log, name
         self.opts = dict(self.OPTIONS)
         self.opts.update({k: v for k, v in (options or {}).items() if k in self.OPTIONS and v is not None})
         self.lock = threading.RLock()
-        self.queue = queue.Queue()
-        self.active, self.done = True, False
+        self.cond = threading.Condition(self.lock)
+        self.items, self.next = [], 0       # alle Lights des Stapels (Pfad, Metadaten) und welches als nächstes kommt
+        self.round = 0                      # zählt hoch, wenn der Stapel neu beginnt – alte Ergebnisse verfallen dann
+        self.active, self.done, self.running = True, False, False
         self.busy = None
         self.calib, self.calib_info = None, {}
+        self.offers, self.offer_text, self.looking = [], "", False
         self.png, self.seq = None, 0
         self.saved = []
         self.analysis_lock = threading.Lock()
         self._clear()
-        threading.Thread(target=self._run, daemon=True).start()
+        self._start()
 
     def _clear(self):
-        self.kind = self.shape = self.ref = None
+        self.kind = self.shape = self.ref = self.raw_shape = None
         self.sum = self.count = self.maxv = None
         self.frames = self.rejected = 0
         self.exposure = 0.0
@@ -478,23 +495,85 @@ class LiveStack:
         self.wb, self.white = (1.0, 1.0, 1.0), 1.0
         self.first_meta = {}
 
+    def _start(self):
+        """Rechenthread starten. Er endet, wenn der Stapel gespeichert ist; use() startet ihn dann wieder."""
+        if not self.running:
+            self.running = True
+            threading.Thread(target=self._run, daemon=True).start()
+
     # ---------- von außen
     def add(self, path, meta=None):
-        if self.active:
-            self.queue.put((path, meta or {}))
+        """Ein Light einreihen → True, oder False: Es ist schon im Stapel, oder der nimmt keine mehr an."""
+        with self.cond:
+            if not self.active or any(p == path for p, _ in self.items):
+                return False
+            self.items.append((path, meta or {}))
+            self.cond.notify()
+            return True
 
     def finish(self):
-        """Keine neuen Bilder mehr; die Warteschlange wird abgearbeitet, dann gespeichert."""
-        if self.active:
+        """Keine neuen Bilder mehr; die wartenden werden abgearbeitet, dann gespeichert."""
+        with self.cond:
             self.active = False
-            self.queue.put(None)
+            self.cond.notify()
 
     def reset(self):
-        with self.lock:
+        with self.cond:
             self._clear()
+            self.items, self.next = self.items[self.next:], 0
+            self.calib, self.calib_info, self.offers, self.offer_text = None, {}, [], ""     # wählt das nächste Bild
+            self.round += 1
             self.png = None
             self.seq += 1
         self.log("Live-Stack zurückgesetzt – das nächste Bild ist die neue Referenz")
+
+    def use(self, kind, choice):
+        """Bias, Dark oder Flat wechseln (z. B. ein Angebot annehmen) → Anzahl der Lights, die neu gestapelt werden."""
+        with self.cond:
+            self.opts[kind] = choice
+            self.offers = [o for o in self.offers if o["kind"] != kind]
+            if choice == "none" and not self.calib_info.get(kind):
+                return 0                                 # war schon so: „ohne Flat weiter“
+            self._clear()
+            self.calib, self.calib_info, self.next, self.done = None, {}, 0, False
+            self.round += 1
+            self._start()
+            self.cond.notify()
+            return len(self.items)
+
+    def look(self):
+        """Im Hintergrund nachsehen, welche Kalibrierbilder angeboten werden können: Flats, die zum Himmel der Lights
+        passen, und Darks, wenn es beim Start noch keine gab. Das Studio ruft das auch auf, wenn neue dazukommen."""
+        with self.lock:
+            kinds = [k for k, want in (("dark", "auto"), ("flat", "ask"))
+                     if self.opts[k] == want and self.calib_info and not self.calib_info.get(k)]
+            if self.looking or not kinds or self.kind != "raw":
+                return
+            self.looking = True
+            now, meta, shape, optimize = self.round, dict(self.first_meta), self.raw_shape, self.opts["optimize"]
+            lights = [p for p, _ in self.items[:self.next]]
+
+        def work():
+            found, text = [], ""
+            try:
+                found, text = self.finder.offers(kinds, meta, self._like(meta, lights), shape, optimize)
+            except Exception as e:
+                self.log("❌ Suche nach Flats: %r" % e)
+                text = "Suche nach Flats fehlgeschlagen: %s" % e
+            with self.lock:
+                self.looking, current = False, now == self.round
+                if current:
+                    self.offers = [o for o in found if self.opts[o["kind"]] in ("ask", "auto")
+                                   and not self.calib_info.get(o["kind"])]
+                    self.offer_text = text if "flat" in kinds else ""
+            if not current:                               # inzwischen neu begonnen: für die neuen Lights suchen
+                self.look()
+        threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _like(meta, lights):
+        """Nur die Lights mit denselben Aufnahmedaten – an ihrem Himmel wird der Lichtabfall gemessen."""
+        return [p for p in lights if same_data(meta, imaging.meta_cached(p))]
 
     def set_view(self, stretch_target=None, black=None, flatten=None):
         with self.lock:
@@ -514,9 +593,11 @@ class LiveStack:
     def status(self):
         with self.lock:
             return {"active": self.active, "done": self.done, "frames": self.frames, "rejected": self.rejected,
-                    "exposure": round(self.exposure, 1), "kind": self.kind, "queue": self.queue.qsize(),
+                    "exposure": round(self.exposure, 1), "kind": self.kind, "queue": len(self.items) - self.next,
+                    "total": len(self.items), "round": self.round,
                     "busy": self.busy, "seq": self.seq, "history": list(self.history)[:12],
                     "calib": self.calib_info, "opts": self.opts, "temp": self.first_meta.get("temp"),
+                    "offers": list(self.offers), "offer_text": self.offer_text, "looking": self.looking,
                     "iso": self.first_meta.get("iso"),
                     "out": self.out_dir.replace(os.path.expanduser("~"), "~"),
                     "saved": [os.path.basename(p) for p in self.saved],
@@ -526,7 +607,12 @@ class LiveStack:
     # ---------- Verarbeitung
     def _run(self):
         while True:
-            item = self.queue.get()
+            with self.cond:
+                while self.active and self.next >= len(self.items):
+                    self.cond.wait()
+                now, item = self.round, self.items[self.next] if self.next < len(self.items) else None
+                self.next += item is not None
+                self.busy = os.path.basename(item[0]) if item else None
             if item is None:
                 if self.frames:
                     try:
@@ -535,21 +621,23 @@ class LiveStack:
                         self.log("❌ Live-Stack speichern:", repr(e))
                     self._analyze()
                 with self.lock:
-                    self.done = True
-                return
+                    if now == self.round:                 # sonst: inzwischen ein anderes Flat – noch einmal von vorn
+                        self.done, self.running = True, False
+                        return
+                continue
             path, meta = item
-            self.busy = os.path.basename(path)
             t0 = time.time()
             try:
-                info = self._process(path, meta)
+                info = self._process(path, meta, now)
             except Exception as e:
                 info = {"ok": False, "reason": "Fehler: %s" % e}
                 self.log("❌ Live-Stack %s: %r" % (os.path.basename(path), e))
-            self.busy = None
-            if info is None:                         # z. B. JPEG neben dem RAW – still übergehen
-                continue
-            info.update(name=os.path.basename(path), s=round(time.time() - t0, 1))
             with self.lock:
+                self.busy = None
+                if info is None or now != self.round:     # z. B. JPEG neben dem RAW – still übergehen
+                    continue
+                # ohne die Zeit für den Master – aus s rechnet die Oberfläche die Restzeit hoch
+                info.update(name=os.path.basename(path), s=round(time.time() - t0 - info.pop("waited", 0), 1))
                 self.history.appendleft(info)
                 if not info["ok"]:
                     self.rejected += 1
@@ -557,20 +645,24 @@ class LiveStack:
             if info["ok"]:
                 self.log("✚ Live-Stack %d: %s (%d Sterne, %.1f s)" % (self.frames, info["name"], info["matched"],
                                                                      info["s"]))
+                if self.frames in self.LOOK_AT:
+                    self.look()
                 if self.frames % self.ANALYZE_EVERY == 0:
                     self._analyze()
             else:
                 self.log("✖︎ Live-Stack verwirft %s: %s" % (info["name"], info["reason"]))
 
-    def _process(self, path, meta):
+    def _process(self, path, meta, now):
+        """Ein Light einrechnen; now: der Stapel (round), zu dem es gehört. → Infos, None = zählt nicht."""
         kind = imaging.kind_of(path)
         if kind not in ("raw", "jpeg") or (self.kind and kind != self.kind):
             return None
         frame = imaging.load(path)
         meta = dict(frame.meta, **{k: v for k, v in meta.items() if v is not None})
-        info = {"ok": False, "temp": meta.get("temp")}
+        info, raw_shape = {"ok": False, "temp": meta.get("temp")}, None
         if frame.cfa:
-            self._calibrate(frame, meta, info)
+            raw_shape = frame.data.shape
+            self._calibrate(frame, meta, info, now)
             rgb = imaging.superpixel(frame.data)
         else:
             rgb = frame.data
@@ -598,8 +690,10 @@ class LiveStack:
         del rgb
         bg, noise = frame_quality(warped)                 # nach dem Verzerren – wie es in den Stapel eingeht
         with self.lock:
+            if now != self.round:                         # inzwischen zurückgesetzt oder anders kalibriert
+                return None
             if self.ref is None:
-                self.ref, self.shape, self.kind = stars, warped.shape, kind
+                self.ref, self.shape, self.kind, self.raw_shape = stars, warped.shape, kind, raw_shape
                 self.sum = np.zeros(warped.shape, np.float32)
                 self.maxv = np.full(warped.shape, -np.inf, np.float32)
                 self.count = np.zeros(warped.shape[:2], np.uint16)
@@ -617,10 +711,11 @@ class LiveStack:
         self._render()
         return info
 
-    def _calibrate(self, frame, meta, info):
-        if self.calib is None:
-            self._load_calib(frame, meta)
-        c, x = self.calib, frame.data
+    def _calibrate(self, frame, meta, info, now):
+        c, x, t0 = self.calib, frame.data, time.time()   # nur einmal lesen: use() setzt calib nebenher zurück
+        if c is None or not same_data(c["light"], meta):
+            c = self._load_calib(frame, meta, now)        # baut auch fehlende Masters
+            info["waited"] = time.time() - t0
         x -= c["bias"] if c["bias"] is not None else frame.black
         if c["thermal"] is not None:
             k = optimize_k(x, c["thermal"], hot=c["hot"]) if self.opts["optimize"] else c["k_exp"]
@@ -634,26 +729,35 @@ class LiveStack:
             info["hot"] = hot_filter(x)
 
     def _pick(self, kind, frame, meta):
-        choice = self.opts[kind]
-        if choice in ("none", "", None):
-            return None
-        if choice == "auto":
-            return self.library.best(kind, meta.get("iso"), meta.get("exposure"), meta.get("temp"),
-                                     frame.data.shape, meta.get("model"), optimize=self.opts["optimize"],
-                                     optics=calib.optics_of(meta))
-        e = self.library.get(choice)
+        """Master für diesen Typ → (Eintrag der Bibliothek oder None, Text zur Auswahl)."""
+        choice, text = self.opts[kind], ""
+        if choice in ("none", "ask", "", None):
+            return None, text
+        with self.lock:
+            lights = [p for p, _ in self.items]
+        try:
+            if choice == "auto":
+                e, text = self.finder.pick(kind, meta, self._like(meta, lights) if kind == "flat" else lights,
+                                           frame.data.shape, self.opts["optimize"])
+            else:
+                e, text = self.finder.get(choice)
+        except Exception as e:                            # z. B. Master lässt sich nicht bauen: ohne ihn weiter
+            self.log("⚠️ Live-Stack ohne %s: %s" % (calib.KINDS[kind]["label"], e))
+            return None, "Fehler: %s" % e
         if e and (e["h"], e["w"]) != frame.data.shape:
             self.log("⚠️ %s passt nicht zur Bildgröße – wird nicht verwendet" % e["name"])
-            return None
-        return e
+            return None, text
+        return e, text
 
-    def _load_calib(self, frame, meta):
-        bias_e, dark_e = self._pick("bias", frame, meta), self._pick("dark", frame, meta)
-        bias = imaging.read_fits(self.library.path(bias_e["id"]))[0] if bias_e else None
+    def _load_calib(self, frame, meta, now):
+        library = self.finder.library
+        (bias_e, bias_text), (dark_e, dark_text), (flat_e, flat_text) = [
+            self._pick(k, frame, meta) for k in ("bias", "dark", "flat")]
+        bias = imaging.read_fits(library.path(bias_e["id"]))[0] if bias_e else None
         thermal = hot = None
         k_exp, thermal_level, dark_noise = 1.0, None, None
         if dark_e:
-            thermal = imaging.read_fits(self.library.path(dark_e["id"]))[0]
+            thermal = imaging.read_fits(library.path(dark_e["id"]))[0]
             thermal -= bias if bias is not None else frame.black
             hot = hot_pixels(thermal)
             if dark_e["exposure"] and meta.get("exposure"):
@@ -661,10 +765,10 @@ class LiveStack:
             thermal_level = float(np.median(thermal[::7, ::7]))      # Wärmesignal je Pixel (ADU)
             green = (thermal[0::2, 1::2] + thermal[1::2, 0::2]) / 2   # wie im Stapel (Superpixel)
             dark_noise = _robust(green)[1]
-        flat_e = self._pick("flat", frame, meta)
-        flat = normalize_flat(imaging.read_fits(self.library.path(flat_e["id"]))[0]) if flat_e else None
-        self.calib = {"bias": bias, "thermal": thermal, "hot": hot, "k_exp": k_exp, "flat": flat}
-        self.calib_info = {
+        flat = normalize_flat(imaging.read_fits(library.path(flat_e["id"]))[0]) if flat_e else None
+        loaded = {"bias": bias, "thermal": thermal, "hot": hot, "k_exp": k_exp, "flat": flat,
+                  "light": {k: meta.get(k) for k in ("iso", "exposure")}}
+        info = {
             "bias": bias_e["name"] if bias_e else None, "dark": dark_e["name"] if dark_e else None,
             "dark_temp": dark_e["temp"] if dark_e else None, "dark_exposure": dark_e["exposure"] if dark_e else None,
             "hot": int(len(hot[0])) if hot is not None else 0,
@@ -677,12 +781,17 @@ class LiveStack:
             "flat_optics": calib.optics_label(flat_e) if flat_e else None,
             "flat_level": flat_e["level"] if flat_e else None, "flat_vignette": flat_e["vignette"] if flat_e else None,
             "flat_cal": flat_e["flatcal"] if flat_e else None, "optics": calib.optics_label(meta),
+            "bias_text": bias_text, "dark_text": dark_text, "flat_text": flat_text,
         }
+        with self.lock:
+            if now == self.round:
+                self.calib, self.calib_info = loaded, info
         self.log("Live-Stack Kalibrierung: Bias %s · Dark %s%s · Flat %s" % (
             bias_e["name"] if bias_e else "– (Schwarzwert %d)" % frame.black,
             dark_e["name"] if dark_e else "–",
             " · %d Hotpixel" % len(hot[0]) if hot is not None else "",
-            flat_e["name"] if flat_e else "– (keiner passt zu %s)" % calib.optics_label(meta)))
+            flat_e["name"] if flat_e else "– (wird angeboten)" if self.opts["flat"] == "ask" else "–"))
+        return loaded
 
     # ---------- Ergebnis
     def mean_image(self):
@@ -756,7 +865,8 @@ class LiveStack:
                  ("ISOSPEED", m.get("iso"), ""), ("EXPTIME", round(self.exposure, 2), "Summe [s]"),
                  ("NCOMBINE", self.frames, ""), ("CCD-TEMP", m.get("temp"), "[C] erstes Bild"),
                  ("BIASUSED", self.calib_info.get("bias") or "", ""),
-                 ("DARKUSED", self.calib_info.get("dark") or "", ""), ("CREATOR", "6D Studio", "")]
+                 ("DARKUSED", self.calib_info.get("dark") or "", ""),
+                 ("FLATUSED", self.calib_info.get("flat") or "", ""), ("CREATOR", "6D Studio", "")]
         if self.kind == "raw":
             imaging.write_fits(base + ".fits", img, cards)
         with open(base + ".png", "wb") as f:

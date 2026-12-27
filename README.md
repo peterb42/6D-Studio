@@ -8,7 +8,7 @@ Einrichtung des zweiten Rechners, Formate, Protokoll der Kamera, Messwerte, offe
 
 - **Aufnehmen:** Livebild mit Lupe und Schärfe-Messung, Bulb mit Timer, Serien (Lights, Darks, Bias, Flats, Dark-Flats)
 - **Live-Stack** mit Dark-Optimierung, Ausrichtung auch bei Bildfelddrehung und Bildanalyse
-- **Kalibrieren:** Bibliothek und Darkverwaltung mit geführter Aufnahme und automatischer Auswahl
+- **Kalibrieren:** Bibliothek aller Darks, Flats und Bias, zugeordnet allein nach den Daten der Bilder; geführte Aufnahme
 - **Nachbearbeiten:** Lights prüfen und auslesen (Wolken, Tau, Unschärfe), stapeln mit PixInsight (WBPP) oder Siril, Bänder
   und Gradienten entfernen, fertig entwickeln – auf dem Mac oder auf einem Linux-PC mit Grafikkarte
 

@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(ROOT, "studio"))
 import calib  # noqa: E402
 import imaging  # noqa: E402
 import livestack  # noqa: E402
+import saetze  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("sim6d_ls", os.path.join(ROOT, "sim", "sim6d.py"))
 sim = importlib.util.module_from_spec(_spec)
@@ -93,13 +94,6 @@ class TestMetadaten(unittest.TestCase):
         self.assertEqual(pos, 2880)
         self.assertEqual((h["EXPTIME"], h["INSTRUME"], h["CCD-TEMP"]), (30.0, "Canon EOS 6D", -3.5))
         self.assertIsInstance(h["EXPTIME"], float)
-
-    def test_belichtungsklassen(self):
-        self.assertEqual(calib._exposure_class(30, 30.4, False), 0)
-        self.assertIsNone(calib._exposure_class(60, 30, False))      # ohne Optimierung nur gleiche Zeit
-        self.assertEqual(calib._exposure_class(60, 30, True), 1)
-        self.assertEqual(calib._exposure_class(20, 30, True), 2)
-        self.assertIsNone(calib._exposure_class(10, 30, True))       # k müsste > 2 sein
 
 
 def star_field(h, w, stars, a=1 + 0j, t=0j, sigma=1.6, bg=300.0, noise=10.0, seed=0, H=None):
@@ -300,6 +294,8 @@ def write_master(lib, kind, iso, exposure, temp, date, shape=(8, 12), fnumber=No
 
 @unittest.skipUnless(HAS_NUMPY, "braucht numpy (venv)")
 class TestBibliothek(unittest.TestCase):
+    """Reine Masters ohne Rohbilder (z. B. aus einer anderen Ablage kopiert): Auswahl für den Live-Stack."""
+
     def setUp(self):
         self.lib = calib.Library(tempfile.mkdtemp())
         w = write_master
@@ -316,22 +312,26 @@ class TestBibliothek(unittest.TestCase):
         e = self.lib.get("darks/" + self.d30_9)
         self.assertEqual((e["iso"], e["exposure"], e["temp"], e["n"], e["w"], e["h"]), (3200, 30.0, 9.0, 20, 12, 8))
 
+    def pick(self, kind, iso=3200, exposure=30, temp=10.0, shape=None, optimize=False, **optics):
+        meta = dict({"iso": iso, "exposure": exposure, "temp": temp, "model": "Canon EOS 6D",
+                     "time": "2026-11-18 23:00:00"}, **optics)
+        e, _ = saetze.Finder("/gibt/es/nicht", self.lib).pick(kind, meta, [], shape, optimize)
+        return e and e["name"]
+
     def test_dark_gleiche_zeit_naechste_temperatur(self):
-        best = self.lib.best("dark", 3200, 30, 10.0, (8, 12), "Canon EOS 6D")
-        self.assertEqual(best["name"], self.d30_9)
-        best = self.lib.best("dark", 3200, 30, 14.0, (8, 12))
-        self.assertEqual(best["name"], self.d30_15)
+        self.assertEqual(self.pick("dark", shape=(8, 12)), self.d30_9)
+        self.assertEqual(self.pick("dark", temp=14.0), self.d30_15)
 
     def test_dark_andere_zeit_nur_mit_optimierung(self):
-        self.assertIsNone(self.lib.best("dark", 3200, 45, 10.0))
-        self.assertEqual(self.lib.best("dark", 3200, 45, 10.0, optimize=True)["name"], self.d60_10)
+        self.assertIsNone(self.pick("dark", exposure=45))
+        self.assertEqual(self.pick("dark", exposure=45, optimize=True), self.d60_10)
 
     def test_iso_und_groesse_muessen_passen(self):
-        self.assertIsNone(self.lib.best("dark", 6400, 30, 10.0))
-        self.assertIsNone(self.lib.best("dark", 3200, 30, 10.0, shape=(912, 1368)))
+        self.assertIsNone(self.pick("dark", iso=6400))
+        self.assertIsNone(self.pick("dark", shape=(912, 1368)))
 
-    def test_bias_das_neueste(self):
-        self.assertEqual(self.lib.best("bias", 3200)["name"], self.b_new)
+    def test_bias_der_zeitlich_naechste(self):
+        self.assertEqual(self.pick("bias"), self.b_new)
 
     def test_loeschen_nur_in_der_bibliothek(self):
         with self.assertRaises(ValueError):
@@ -339,20 +339,14 @@ class TestBibliothek(unittest.TestCase):
         self.lib.delete("bias/" + self.b_old)
         self.assertEqual(len(self.lib.list()), 5)
 
-    def test_flat_nach_optik_dark_flat_nach_iso_und_zeit(self):
+    def test_flat_nach_der_optik(self):
         w = write_master
         f4 = w(self.lib, "flat", 400, 0.02, 15.0, "2026-11-12T22:00:00", fnumber=4.0, focal=24.0)
-        f4_old = w(self.lib, "flat", 400, 0.02, 15.0, "2026-11-01T22:00:00", fnumber=4.0, focal=24.0)
+        w(self.lib, "flat", 400, 0.02, 15.0, "2026-11-01T22:00:00", fnumber=4.0, focal=24.0)
         f28 = w(self.lib, "flat", 400, 0.01, 15.0, "2026-11-13T22:00:00", fnumber=2.8, focal=24.0)
-        df = w(self.lib, "darkflat", 400, 0.02, 15.0, "2026-11-12T22:10:00")
-        optics = {"fnumber": 4.0, "focal": 24.0, "lens": None}
-        self.assertEqual(self.lib.best("flat", 3200, 30, optics=optics)["name"], f4)         # ISO egal, neuester
-        self.assertNotEqual(self.lib.best("flat", optics=optics)["name"], f4_old)
-        self.assertEqual(self.lib.best("flat", optics=dict(optics, fnumber=2.8))["name"], f28)
-        self.assertIsNone(self.lib.best("flat", optics=dict(optics, fnumber=8.0)))            # keine passende Blende
-        self.assertEqual(self.lib.best("darkflat", 400, 0.023)["name"], df)                  # Av schwankt: ±25 %
-        self.assertIsNone(self.lib.best("darkflat", 400, 0.05))
-        self.assertIsNone(self.lib.best("darkflat", 800, 0.02))
+        self.assertEqual(self.pick("flat", fnumber=4.0, focal=24.0), f4)                     # ISO egal, der nächste
+        self.assertEqual(self.pick("flat", fnumber=2.8, focal=24.0), f28)
+        self.assertIsNone(self.pick("flat", fnumber=8.0, focal=24.0))                        # keine passende Blende
 
     @unittest.skipUnless(HAS_RAWPY, "braucht rawpy (venv)")
     def test_zu_kurze_darks_sind_bias(self):
@@ -391,25 +385,22 @@ class TestMasterUndStack(unittest.TestCase):
         lib = calib.Library(os.path.join(self.dir, "Bibliothek"))
         darks = [self.shot("D%d.CR2" % i, 30, 18.0, True, cosmic=(i == 1)) for i in range(4)]
         bias = [self.shot("B%d.CR2" % i, 1 / 4000, 18.0, True) for i in range(4)]
-        groups = calib.group_frames(darks)
-        self.assertEqual([(g[0], g[1], len(g[2])) for g in groups], [(1600, 30.0, 4)])
-        dark = calib.build_master(lib, "dark", groups[0][2], log=lambda *a: None)
+        groups = saetze.group(darks)
+        self.assertEqual([(s["iso"], s["exposure"], s["n"]) for s in groups], [(1600, 30.0, 4)])
+        dark = calib.build_master(lib, "dark", groups[0]["frames"], log=lambda *a: None)
         self.assertEqual((dark["iso"], dark["exposure"], dark["temp"], dark["n"]), (1600, 30.0, 18.0, 4))
         self.assertTrue(dark["name"].startswith("MASTER-DARK_ISO1600_30s_18C_n4_"))
         data, _ = imaging.read_fits(lib.path(dark["id"]))
         self.assertLess(data[500, 700], 3000)                        # Ausreißer per κσ-Clipping verworfen
-        calib.build_master(lib, "bias", calib.group_frames(bias)[0][2], log=lambda *a: None)
+        calib.build_master(lib, "bias", saetze.group(bias, kind="bias")[0]["frames"], log=lambda *a: None)
 
         logs = []
-        ls = livestack.LiveStack(lib, os.path.join(self.dir, "live"), {"satellites": False}, log=logs.append)
+        ls = livestack.LiveStack(saetze.Finder(self.dir, lib), os.path.join(self.dir, "live"), {"satellites": False},
+                                 log=logs.append)
         for i in range(3):                                           # Lights 6 °C kälter → k ≈ 0,5
             ls.add(self.shot("L%d.CR2" % i, 30, 12.0, False, sky_seconds=i * 900))
         ls.finish()
-        for _ in range(300):
-            if ls.status()["done"]:
-                break
-            time.sleep(0.1)
-        st = ls.status()
+        st = self.wait(ls)
         self.assertEqual((st["frames"], st["rejected"], st["kind"]), (3, 0, "raw"), st["history"])
         self.assertTrue(st["calib"]["dark"].startswith("MASTER-DARK") and st["calib"]["bias"])
         ks = [h["k"] for h in st["history"]]
@@ -423,26 +414,31 @@ class TestMasterUndStack(unittest.TestCase):
         self.assertTrue(any(t.startswith("Hintergrund unten") for t in titles), titles)   # Lichtverschmutzung
         self.assertTrue(any(t.startswith("Ecken") and "Vignettierung" in t for t in titles), titles)   # ohne Flat
 
+    def wait(self, ls, ready=lambda st: st["done"], timeout=60):
+        end = time.time() + timeout
+        while time.time() < end and not ready(ls.status()):
+            time.sleep(0.05)
+        self.assertTrue(ready(ls.status()), ls.status())
+        return ls.status()
+
     def run_stack(self, lib, opts, n=3, fnumber=2.8, tag="L"):
-        ls = livestack.LiveStack(lib, os.path.join(self.dir, "live-" + tag), opts, log=lambda *a: None)
+        ls = livestack.LiveStack(saetze.Finder(self.dir, lib), os.path.join(self.dir, "live-" + tag), opts,
+                                 log=lambda *a: None)
         for i in range(n):
             ls.add(self.shot("%s%d.CR2" % (tag, i), 30, 12.0, False, sky_seconds=i * 300, fnumber=fnumber))
         ls.finish()
-        for _ in range(400):
-            if ls.status()["done"]:
-                break
-            time.sleep(0.1)
-        return ls.status()
+        return self.wait(ls)
 
     def test_flat_master_mit_dark_flat_und_korrektur(self):
         lib = calib.Library(os.path.join(self.dir, "Bibliothek-Flat"))
         darkflats = [self.shot("DF%d.CR2" % i, 0.01, 15.0, True, iso=400) for i in range(4)]
-        df = calib.build_master(lib, "darkflat", calib.group_frames(darkflats)[0][2], log=lambda *a: None)
+        df = calib.build_master(lib, "darkflat", saetze.group(darkflats, kind="darkflat")[0]["frames"],
+                                log=lambda *a: None)
         self.assertTrue(df["name"].startswith("MASTER-DARKFLAT_ISO400_"))
         levels = (5000, 5800, 4600, 5400)                             # Av: jedes Flat etwas anders hell
         flats = [self.shot("F%d.CR2" % i, 0.011, 15.0, False, iso=400, panel=lv) for i, lv in enumerate(levels)]
-        flat = calib.build_master(lib, "flat", calib.group_frames(flats, by_exposure=False)[0][2],
-                                  log=lambda *a: None, source="Sitzung")
+        flat = calib.build_master(lib, "flat", saetze.group(flats, kind="flat")[0]["frames"], log=lambda *a: None,
+                                  source="Sitzung", flatcal=df)
         self.assertEqual(flat["flatcal"], df["name"])                 # Dark-Flat statt Bias abgezogen
         self.assertEqual((flat["fnumber"], flat["focal"], flat["lens"]), (2.8, 24.0, "Simulator 24mm"))
         self.assertTrue(flat["name"].startswith("MASTER-FLAT_24mm_f2.8_ISO400_n4_"), flat["name"])
@@ -459,13 +455,100 @@ class TestMasterUndStack(unittest.TestCase):
         dy, dx = int(sim.DUST[1] * sim.RAW_H), int(sim.DUST[0] * sim.RAW_W)
         self.assertLess(float(np.median(norm[dy - 3:dy + 3, dx + 13:dx + 15])), 0.95)    # Staubring im Flat
 
-        with_flat = self.run_stack(lib, {"satellites": False, "dark": "none"}, tag="LF")
+        with_flat = self.run_stack(lib, {"satellites": False, "dark": "none", "flat": "auto"}, tag="LF")
         self.assertEqual(with_flat["calib"]["flat"], flat["name"])
         items = {i["title"]: i for i in with_flat["analysis"]["items"]}
         ok = [t for t in items if t.startswith("Flat gleicht die Vignettierung aus")]
         self.assertTrue(ok, list(items))
-        other = self.run_stack(lib, {"satellites": False, "dark": "none"}, n=2, fnumber=4.0, tag="L4")
+        other = self.run_stack(lib, {"satellites": False, "dark": "none", "flat": "auto"}, n=2, fnumber=4.0, tag="L4")
         self.assertIsNone(other["calib"]["flat"])                     # f/4: der f/2.8-Flat passt nicht
+        self.assertIn("gehören zu einer anderen Optik", other["calib"]["flat_text"])
+
+    def test_flats_anbieten_und_neu_stapeln(self):
+        """Vorgabe: Passende Flats werden angeboten, nicht von selbst genommen. Wer sie nimmt, bekommt alle bisherigen
+        Lights neu gestapelt – während der Stapel läuft und auch, wenn er schon beendet ist."""
+        base = os.path.join(self.dir, "Astro")
+        lib = calib.Library(os.path.join(base, calib.LIBRARY_FOLDER))
+        os.makedirs(os.path.join(base, "2026-11-01_A", "flats"))
+        for i in range(3):
+            self.shot("Astro/2026-11-01_A/flats/F%d.CR2" % i, 0.01, 15.0, False, iso=400, panel=5000)
+        logs = []
+        ls = livestack.LiveStack(saetze.Finder(base, lib, log=logs.append), os.path.join(self.dir, "live-A"),
+                                 {"satellites": False}, log=logs.append)
+        ls.add(self.shot("A0.CR2", 30, 12.0, False))
+        st = self.wait(ls, lambda st: st["offers"])                    # schon nach dem ersten Light
+        offer = st["offers"][0]
+        self.assertEqual((offer["kind"], offer["fits"], st["calib"]["flat"], st["frames"]), ("flat", True, None, 1))
+        self.assertIn("Flats passen: 3 × ISO 400", offer["text"])
+        self.assertEqual(lib.list(), [])                               # angeboten heißt: noch kein Master gebaut
+        ls.add(self.shot("A1.CR2", 30, 12.0, False, sky_seconds=300))
+        self.wait(ls, lambda st: st["frames"] == 2)
+        self.assertEqual(ls.use("flat", offer["id"]), 2)
+        st = self.wait(ls, lambda st: st["frames"] == 2 and not st["busy"])
+        self.assertTrue(st["calib"]["flat"].startswith("MASTER-FLAT_24mm_f2.8_ISO400_n3_"))
+        self.assertIn("Flats gewählt: 3 × ISO 400", st["calib"]["flat_text"])
+        self.assertEqual((st["offers"], st["rejected"], st["total"], st["round"]), ([], 0, 2, 1))
+        ls.add(self.shot("A2.CR2", 30, 12.0, False, sky_seconds=600))
+        self.wait(ls, lambda st: st["frames"] == 3)                    # neue Lights gehen im selben Stapel weiter
+        ls.finish()
+        st = self.wait(ls)
+        first = st["saved"][0]
+        time.sleep(1.1)                                                # Dateiname auf die Sekunde genau
+        self.assertEqual(ls.use("flat", "none"), 3)                    # nach dem Ende: neu stapeln, neu speichern
+        st = self.wait(ls, lambda st: st["done"] and len(st["saved"]) == 2)
+        self.assertEqual((st["frames"], st["calib"]["flat"], st["exposure"]), (3, None, 90.0))
+        self.assertNotEqual(first, st["saved"][1])
+        self.assertEqual(ls.use("flat", "none"), 0)                    # nichts zu ändern: nicht noch einmal
+        self.assertTrue(ls.status()["done"])
+
+    def test_darks_kommen_erst_waehrend_des_stapelns(self):
+        """Beim ersten Light gab es noch keine passenden Darks: Sobald welche da sind, bietet der Live-Stack sie an."""
+        base = os.path.join(self.dir, "Astro-Darks")
+        lib = calib.Library(os.path.join(base, calib.LIBRARY_FOLDER))
+        ls = livestack.LiveStack(saetze.Finder(base, lib, log=lambda *a: None), os.path.join(self.dir, "live-D"),
+                                 {"flat": "none"}, log=lambda *a: None)
+        for i in range(2):
+            ls.add(self.shot("K%d.CR2" % i, 30, 12.0, False, sky_seconds=300 * i))
+        st = self.wait(ls, lambda st: st["frames"] == 2 and not st["looking"])
+        self.assertEqual((st["calib"]["dark"], st["offers"]), (None, []))
+        self.assertIn("Keine passenden Darks", st["calib"]["dark_text"])
+        os.makedirs(os.path.join(base, "2026-11-19_Darks", "darks"))
+        for i in range(3):
+            self.shot("Astro-Darks/2026-11-19_Darks/darks/D%d.CR2" % i, 30, 13.0, True)
+        ls.look()                                                      # ruft das Studio nach jeder Serie auf
+        offer = self.wait(ls, lambda st: st["offers"])["offers"][0]
+        self.assertEqual((offer["kind"], offer["temp"]), ("dark", 13.0))
+        self.assertEqual(ls.use("dark", offer["id"]), 2)
+        ls.finish()
+        st = self.wait(ls)
+        self.assertTrue(st["calib"]["dark"].startswith("MASTER-DARK_ISO1600_30s_13C_n3_"))
+        self.assertTrue(all("k" in h for h in st["history"]), st["history"])
+
+    def test_jedes_light_nach_seinen_daten(self):
+        """Wechselt die ISO im laufenden Stapel, gelten für dieses Light andere Darks. Dasselbe Bild zählt nur einmal,
+        und nach „Neu beginnen“ wählt er von vorn."""
+        base = os.path.join(self.dir, "Astro-ISO")
+        lib = calib.Library(os.path.join(base, calib.LIBRARY_FOLDER))
+        for iso in (800, 1600):
+            os.makedirs(os.path.join(base, "2026-11-01_ISO%d" % iso, "darks"))
+            for i in range(3):
+                self.shot("Astro-ISO/2026-11-01_ISO%d/darks/D%d.CR2" % (iso, i), 30, 12.0, True, iso=iso)
+        ls = livestack.LiveStack(saetze.Finder(base, lib, log=lambda *a: None), os.path.join(self.dir, "live-I"),
+                                 {"flat": "none"}, log=lambda *a: None)
+        for n, iso in enumerate((1600, 800), 1):
+            path = self.shot("I%d.CR2" % n, 30, 12.0, False, sky_seconds=300 * n, iso=iso)
+            self.assertTrue(ls.add(path))
+            st = self.wait(ls, lambda st, n=n: len(st["history"]) == n)
+            self.assertTrue(st["calib"]["dark"].startswith("MASTER-DARK_ISO%d_30s_12C_n3_" % iso), st["calib"])
+            self.assertFalse(ls.add(path))                             # schon im Stapel
+        self.assertEqual((st["frames"], st["total"]), (2, 2))
+        self.assertLess(st["history"][0]["s"], 5)                      # ohne die Zeit, die der Master gebraucht hat
+        ls.reset()
+        self.assertEqual((ls.status()["calib"], ls.status()["total"]), ({}, 0))
+        self.assertTrue(ls.add(path))                                  # im neuen Stapel zählt es wieder
+        ls.finish()
+        st = self.wait(ls)
+        self.assertEqual((st["frames"], ls.add(path)), (1, False))     # beendet: nimmt keine mehr an
 
 
 if __name__ == "__main__":

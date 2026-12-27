@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "studio")]
@@ -109,6 +110,32 @@ class TestBewertung(unittest.TestCase):
         self.assertEqual(sum(map(bool, why)), 2)
         self.assertTrue(self.bewerte(ms, "streng")[5])
 
+    def test_ohne_nachfuehrung_sind_alle_unbrauchbar(self):
+        """26.12.2026: 50 Lights mit Strichen. Untereinander gleich, fiel keines auf – und WBPP scheiterte daran."""
+        ms = frames()
+        for m in ms:
+            m.update(elong=3.8, fwhm=4.26)
+        for level in auslese.LEVELS:
+            self.assertEqual(self.bewerte(ms, level), [["Strichspuren (3.8 : 1) – Nachführung aus?"]] * 20)
+        self.assertTrue(auslese.hopeless(ms).startswith("In allen 20 Lights sind die Sterne Striche – die Nachführung"))
+        self.assertIn("allen 20 Lights der Stichprobe (von 90)", auslese.hopeless(ms, 90))
+        ms[7].update(elong=1.13, fwhm=1.95)                         # eines ist gut: Es lässt sich etwas auslesen …
+        self.assertEqual([i for i, w in enumerate(self.bewerte(ms)) if not w], [7])
+        self.assertEqual((auslese.hopeless(ms), auslese.hopeless([])), ("", ""))
+        self.assertAlmostEqual(self.ev[0]["usual"]["elong"], 1.13)  # … und nur brauchbare Bilder sind „üblich“
+
+    def test_scheiben_statt_sterne(self):
+        ms = frames(4)
+        for m in ms:
+            m["fwhm"] = 4.43
+        self.assertEqual(self.bewerte(ms), [["Sterne stark unscharf (FWHM 4.4 px) – Fokus?"]] * 4)
+        self.assertIn("der Fokus stimmte nicht", auslese.hopeless(ms))
+        self.assertTrue(auslese.hopeless(ms[:1]).startswith("In diesem Light sind"))
+        ms = frames(4)
+        for m in ms:
+            m["elong"] = 1.76                                       # Stativ, 24 mm, 30 s: länglich, aber zu stapeln
+        self.assertEqual(self.bewerte(ms), [[]] * 4)
+
     def test_stufen_sind_geordnet(self):
         ms = frames(30)
         for i in range(8, 24):
@@ -190,6 +217,52 @@ class TestUebernehmen(unittest.TestCase):
         res = gallery.apply_selection(self.out, SESSION, [self.names[2], self.names[5]])
         self.assertEqual(res, {"out": 1, "back": 1, "kept": 4})
         self.assertIn(self.names[1], self.lights())
+
+    def test_gespeicherte_pruefung_bekommt_die_festen_grenzen(self):
+        """Prüfungen bis zum 26.12.2026 kennen keine Striche, die Messwerte stehen aber drin."""
+        with open(os.path.join(self.base, gallery.CHECK_FILE), encoding="utf-8") as f:
+            check = json.load(f)
+        for i, f in enumerate(check["frames"]):
+            f.update(elong=3.8 if i < 4 else 1.1, fwhm=4.3 if i < 5 else 1.9)
+        gallery._write_check(self.base, check)
+        st = gallery.check_status(self.out, SESSION)
+        self.assertEqual({k: st[k] for k in ("kept", "good", "trails", "blurred", "clouds", "other_field", "hopeless")},
+                         {"kept": 6, "good": 1, "trails": 4, "blurred": 1, "clouds": 0, "other_field": 0,
+                          "hopeless": ""})
+        self.assertTrue(gallery.selection(self.out, SESSION)["frames"][0]["why"]["locker"][0].startswith("Strich"))
+        gallery.cull(self.out, ["Astro/%s/lights/%s" % (SESSION, self.names[5])])          # das gute ist weg
+        st = gallery.check_status(self.out, SESSION)
+        self.assertEqual((st["kept"], st["good"], len(st["suggest"])), (5, 0, 5))
+        self.assertTrue(st["hopeless"].startswith("In allen 5 Lights sind die Sterne Striche"))
+
+    def test_hauptfeld_bestimmen_die_brauchbaren(self):
+        """Erst vier Lights mit Strichen, dann zwei gute nach neuem Ausrichten: Die guten sind das Hauptfeld."""
+        ms = frames(4) + frames(2, seed=9)
+        for m in ms[:4]:
+            m.update(elong=3.8, fwhm=4.26)
+        with mock.patch.object(auslese, "measure_all", return_value=ms):
+            res = gallery.check_lights(self.out, SESSION)
+        why = [f["why"]["mittel"] for f in res["frames"]]
+        self.assertEqual((why[4:], res["good"], res["main"], res["hopeless"]), ([[], []], 2, 2, ""))
+        self.assertTrue(all(w[0].startswith("Strichspuren") for w in why[:4]), why)
+
+    def test_stichprobe_vor_dem_stapeln(self):
+        """Ungeprüfte Lights sieht sich das Studio vor dem Stapeln an; geprüfte hat die Oberfläche schon gemeldet."""
+        for i in range(7, 25):
+            self.write("lights", "LIGHT_Orion_20261222-0005%02d_ISO800_30s_f4_%04d.CR2" % (i, i))
+        seen = []
+
+        def measured(paths):
+            seen.append([int(p[-8:-4]) for p in paths])
+            return [dict(m, elong=3.8, fwhm=4.26) for m in frames(len(paths))]
+        with mock.patch.object(auslese, "measure_all", measured), mock.patch.object(imaging, "missing", lambda: None):
+            self.assertEqual((gallery.stack_problem(self.out, SESSION), seen), ("", []))
+            os.remove(os.path.join(self.base, gallery.CHECK_FILE))
+            text = gallery.stack_problem(self.out, SESSION)
+        self.assertEqual(seen, [[1, 4, 7, 10, 13, 16, 19, 22]])
+        self.assertIn("allen 8 Lights der Stichprobe (von 24) sind die Sterne Striche", text)
+        with mock.patch.object(auslese, "measure_all", lambda paths: frames(len(paths))):
+            self.assertEqual(gallery.stack_problem(self.out, SESSION), "")
 
     def test_neue_lights_und_geloeschte(self):
         self.write("lights", "LIGHT_Orion_20261222-000500_ISO800_30s_f4_0007.CR2")

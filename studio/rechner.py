@@ -194,14 +194,14 @@ def export_files(folder, prefix=gallery.EXPORT_INPUT):
 def live_files(out, session, library, settle=LIVE_SETTLE, now=None):
     """Rohbilder einer Sitzung, die der Export für WBPP nähme (gallery.frame_sets: Kalibrierbilder passend zu den
     Lights), unter ihrem Namen im Export – zum Vorab-Hochladen während der Serie. Dateien jünger als settle Sekunden
-    lädt die Kamera vielleicht noch."""
+    lädt die Kamera vielleicht noch. Ohne Lights nichts – Darks und Flats gehen mit den Sitzungen hoch, die sie
+    benutzen."""
     now = time.time() if now is None else now
-    wanted = {}
-    for ftype, s in gallery.frame_sets(out, session, library).items():
-        for p in s["files"]:
+    wanted, sets = {}, gallery.frame_sets(out, session, library)
+    for places in gallery.wbpp_places(sets).values() if sets["light"]["files"] else ():
+        for p, rel in places:
             if gallery.kind_of(p) == "raw" and os.path.isfile(p) and now - os.path.getmtime(p) >= settle:
-                sub = gallery.WBPP_FOLDERS[ftype]
-                wanted["%s/%s/%s" % (gallery.EXPORT_INPUT, sub, gallery.wbpp_name(p, ftype))] = p
+                wanted["%s/%s" % (gallery.EXPORT_INPUT, rel)] = p
     return wanted
 
 

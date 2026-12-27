@@ -31,9 +31,9 @@ import time
 
 import astro
 import calib
-import darks
 import himmel
 import imaging
+import saetze
 
 GROUPS = (("lights", "Lights", "light"), ("darks", "Darks", "dark"), ("biases", "Bias", "bias"),
           ("flats", "Flats", "flat"), ("darkflats", "Dark-Flats", "darkflat"),
@@ -178,7 +178,7 @@ def index(out):
         paths = _files(os.path.join(astro_dir, calib.LIBRARY_FOLDER, info["folder"]))
         if paths:
             lib_groups.append(dict(_group_counts(paths), key=kind, label=info["label"]))
-    library = [{"id": "lib", "name": "Kalibrier-Bibliothek", "night": None, "groups": lib_groups}] if lib_groups else []
+    library = [{"id": "lib", "name": "Masters (FITS)", "night": None, "groups": lib_groups}] if lib_groups else []
     res = _result_files(out)
     results = [{"id": "r:", "name": "Ergebnisse", "night": None,
                 "groups": [dict(_group_counts(res), key="all", label="Live-Stacks, Siril, PixInsight")]}] if res else []
@@ -575,21 +575,13 @@ CHECK_VERSION = 2               # Aufbau der Datei: 2 = mit Wolkenkarte und drei
 def session_summary(out, session, library):
     """Was die Oberfläche für den Ablauf Prüfen → Stapeln → Fertig entwickeln braucht."""
     base = session_path(out, session)
-    sets = frame_sets(out, session, library)
+    _, best, choice = _choose(out, session, library)
+    sets = _frame_sets(out, session, choice)
     lights = sets["light"]["files"]
-    cal = {t: {"n": len(sets[t]["files"]), "skipped": sets[t]["skipped"], "from": sets[t]["from"],
-               "master": sets[t]["master"]["name"] if sets[t]["master"] else None}
-           for t in ("bias", "dark", "flat", "darkflat")}
-    card, lost = {}, {}          # Typ → Anzahl RAWs noch auf der Speicherkarte bzw. dort schon vergeblich gesucht
-    for r in on_card(out, session):
-        counts, ftype = lost if r["geladen"] == astro.NOT_FOUND else card, FRAME_FOLDERS[r["ordner"]]
-        counts[ftype] = counts.get(ftype, 0) + 1
-    hints = []                                       # Darks und was auf der Karte liegt, meldet die Oberfläche extra
-    if not cal["flat"]["n"] and not cal["flat"]["master"] and "flat" not in card:
-        hints.append("Keine Flats – Vignettierung und Staub bleiben (die Ecken werden später dunkler). "
-                     "„Fertig entwickeln“ gleicht den Hintergrund aus, Flats wären besser.")
-    if not cal["bias"]["n"] and not cal["bias"]["master"] and not cal["dark"]["n"] and not {"bias", "dark"} & set(card):
-        hints.append("Weder Bias noch Darks – als Offset dient der Schwarzwert der Kamera.")
+    cal = {t: dict({"n": len(sets[t]["files"]), "skipped": sets[t]["skipped"], "from": sets[t]["from"],
+                    "master": sets[t]["master"]["name"] if sets[t]["master"] else None, "state": "info", "text": ""},
+                   **(saetze.public_choice(choice[t], best) if t in choice else {})) for t in saetze.KINDS}
+    card, lost = _card_counts(out, session)          # was auf der Karte liegt, meldet die Oberfläche extra
     results = []
     for folder in RESULT_FOLDERS:
         if os.path.isdir(os.path.join(base, folder)):
@@ -610,8 +602,8 @@ def session_summary(out, session, library):
         r["flattened"] = bool(base_name)                 # Bänder und Gradient entfernt (himmel.py)
         r["outdated"] = any(o["name"] == base_name and o["mtime"] > r["mtime"] + 1 for o in results)
     return {"session": session, "lights": len(lights), "lights_raw": sum(kind_of(p) == "raw" for p in lights),
-            "calib": cal, "dark": dark_status(sets["dark"]), "on_card": card, "not_found": lost,
-            "hints": hints, "check": check_status(out, session), "results": results[:8],
+            "need": saetze.public_need(choice["need"]), "calib": cal, "on_card": card, "not_found": lost,
+            "check": check_status(out, session), "results": results[:8],
             "pixinsight": os.path.isdir(os.path.join(base, "pixinsight"))}
 
 
@@ -630,11 +622,19 @@ def _light_places(base):
 
 
 def _read_check(base):
-    """Letzte Prüfung (auslese.py) oder None – auch, wenn sie aus einer älteren Fassung des Studios stammt."""
+    """Letzte Prüfung (auslese.py) oder None – auch, wenn sie aus einer älteren Fassung des Studios stammt.
+    Striche und Unschärfe gelten nach den heutigen Grenzen: Bis zum 26.12.2026 zählte nur der Vergleich."""
+    import auslese
     try:
         with open(os.path.join(base, CHECK_FILE), encoding="utf-8") as f:
             check = json.load(f)
-        return check if check.get("v") == CHECK_VERSION and check["frames"] else None
+        if check.get("v") != CHECK_VERSION or not check["frames"]:
+            return None
+        for f in check["frames"]:
+            bad = auslese.unusable(f)
+            if bad:
+                f["why"] = dict.fromkeys(f["why"], [bad])
+        return check
     except (OSError, ValueError, KeyError, AttributeError):
         return None
 
@@ -662,9 +662,9 @@ def check_lights(out, session, progress=None):
     ms = auslese.measure_all([places[n][0] for n in names], progress)
     fields = auslese.assign_fields(ms)
     count = {}
-    for n, k in zip(names, fields):                  # das Hauptfeld bestimmen die Bilder, die noch dabei sind
+    for n, m, k in zip(names, ms, fields):           # das Hauptfeld bestimmen brauchbare Bilder, die noch dabei sind
         if k is not None:
-            count[k] = count.get(k, 0) + (1 if places[n][1] else 1e-3)
+            count[k] = count.get(k, 0) + (1 if places[n][1] else 1e-3) * (1e-6 if auslese.unusable(m) else 1)
     main = max(count, key=count.get) if count else None
     frames = []
     for n, m, k, e in zip(names, ms, fields, auslese.evaluate(ms, fields, main)):
@@ -673,14 +673,14 @@ def check_lights(out, session, progress=None):
                        "elong": round(m["elong"], 2) if m["elong"] else None, "clouds": e["clouds"], "dark": e["dark"],
                        "light": e["light"], "sky": e["sky"], "map": e["map"],
                        "why": {level: auslese.judge(m, k, main, e, level) for level in auslese.LEVELS}})
-    odd = [f for f in frames if f["why"][auslese.DEFAULT_LEVEL] and places[f["name"]][1]]
     other = [f for f in frames if f["field"] not in (None, main)]
     result = {"v": CHECK_VERSION, "time": time.strftime("%Y-%m-%d %H:%M"), "n": len(frames),
               "main": sum(f["field"] == main for f in frames if main is not None), "fields": len(count),
               "frames": frames, "other_field": len(other), "first_other": other[0]["name"] if other else None,
               "decided": None}
     _write_check(base, result)
-    return dict(result, suggest=[rel_of(out, places[f["name"]][0]) for f in odd])
+    st = check_status(out, session)
+    return dict(result, **{k: st[k] for k in ("suggest", "good", "hopeless")})
 
 
 def check_status(out, session):
@@ -691,13 +691,35 @@ def check_status(out, session):
     if not check:
         return None
     places, known = _light_places(base), {f["name"] for f in check["frames"]}
-    odd = [f for f in check["frames"] if f["why"][auslese.DEFAULT_LEVEL] and places.get(f["name"], (0, False))[1]]
     here = [n for n, (_, h) in places.items() if h]
-    clouds = sum(any(w.startswith("Wolken") for w in f["why"][auslese.DEFAULT_LEVEL]) for f in odd)
-    return {"time": check["time"], "n": check["n"], "main": check["main"], "other_field": check["other_field"],
-            "first_other": check["first_other"], "suggest": [rel_of(out, places[f["name"]][0]) for f in odd],
-            "clouds": clouds, "decided": check.get("decided"), "kept": len(here), "out": len(places) - len(here),
-            "stale": any(n not in known for n in here)}            # neue Lights seit der Prüfung
+    frames = [f for f in check["frames"] if f["name"] in here]     # nur, was noch dabei ist
+    odd = [f for f in frames if f["why"][auslese.DEFAULT_LEVEL]]
+
+    def because(word):
+        return [f["name"] for f in odd if any(w.startswith(word) for w in f["why"][auslese.DEFAULT_LEVEL])]
+    other = because("anderer Bildausschnitt")
+    return {"time": check["time"], "n": check["n"], "main": check["main"], "good": len(frames) - len(odd),
+            "other_field": len(other), "first_other": other[0] if other else None,
+            "suggest": [rel_of(out, places[f["name"]][0]) for f in odd], "clouds": len(because("Wolken")),
+            "trails": len(because("Strichspuren")), "blurred": len(because("Sterne stark unscharf")),
+            "hopeless": auslese.hopeless(frames), "decided": check.get("decided"), "kept": len(here),
+            "out": len(places) - len(here), "stale": any(n not in known for n in here)}    # neue Lights seither
+
+
+def stack_problem(out, session, sample=8):
+    """Vor dem Stapeln ungeprüfter Lights eine Stichprobe ansehen (2 s statt Minuten bis zum Fehler) → warum es nicht
+    gehen kann, sonst "". Geprüfte Lights meldet die Oberfläche vorher, da entscheidet der Mensch."""
+    if imaging.missing():
+        return ""
+    import auslese
+    base = session_path(out, session)
+    lights = [p for p, here in _light_places(base).values() if here]
+    if not lights or _read_check(base):
+        return ""
+    step = max(1.0, len(lights) / sample)
+    ms = auslese.measure_all([lights[int(i * step)] for i in range(min(sample, len(lights)))])
+    text = auslese.hopeless(ms, len(lights))
+    return text and text + " „Lights prüfen“ in Schritt 1 zeigt es je Bild."
 
 
 def selection(out, session):
@@ -746,110 +768,81 @@ def _raws(folder):
     return [p for p in _files(folder) if kind_of(p) == "raw"]
 
 
-def _light_need(lights):
-    """Bedarf an Darks – aus bis zu 25 über die Serie verteilten Lights (die Kamera wird unterwegs wärmer)."""
-    step = max(1, len(lights) // 25)
-    return darks.need([meta_of(p) for p in lights[::step]])
+def falloff_cache(out):
+    """Ordner für die Messwerte des Lichtabfalls (lichtabfall.py)."""
+    return os.path.join(out, ".vorschau", "lichtabfall")
 
 
-def _pick_darks(out, session, library, lights):
-    """Darks nach ISO, Zeit und Temperatur aus allen Sitzungen und der Bibliothek (Regeln: darks.py)."""
-    own = _raws(os.path.join(session_path(out, session), "darks"))
-    want, tol = _light_need(lights), library.dark_tol if library else calib.DARK_TOL
-    choice = darks.select(darks.collection(_astro(out), library, only=None if library else session), want, tol, session)
-    s = choice["set"]
-    files = darks.files(s) if s else []
-    return {"files": files, "from": s["session"] if files and not choice["own"] else None,
-            "master": s["master"] if s else None, "skipped": len(set(own) - set(files)),
-            "need": want, "choice": choice, "tol": tol}
+def bestand(out, library):
+    """Alle Kalibriersätze einer Ablage samt Auswahlregeln (saetze.py)."""
+    return saetze.Bestand(_astro(out), library, falloff_cache(out))
 
 
-def dark_status(s):
-    """Auswahl der Darks für die Oberfläche: Bedarf der Lights, gewählter Satz, ein erklärender Satz."""
-    if not s.get("need"):
-        return None
-    c = s["choice"]
-    return {"need": dict(s["need"], label=darks.label(s["need"])), "tol": s["tol"],
-            "needed": darks.needed(s["need"]), "fits": c["fits"], "own": c["own"],
-            "delta": c["delta"], "set": darks.public(c["set"]), "nearest": darks.public(c["nearest"]),
-            "text": darks.describe(s["need"], c, s["tol"])}
+def _choose(out, session, library):
+    """→ (RAW-Lights der Sitzung, Bestand, Auswahl je Typ). Ohne RAW-Lights gibt es nichts zu kalibrieren."""
+    lights, b = _raws(os.path.join(session_path(out, session), "lights")), bestand(out, library)
+    return lights, b, b.choose(lights)
 
 
-def darks_overview(out, library):
-    """Darkverwaltung: alle Sätze, dazu je Sitzung mit RAW-Lights, welche Darks sie braucht und bekommt."""
-    sets, tol, needs = darks.collection(_astro(out), library), library.dark_tol, []
-    base = _astro(out)
-    for session in sorted(os.listdir(base), reverse=True) if os.path.isdir(base) else []:
-        lights = _raws(os.path.join(base, session, "lights")) if session != calib.LIBRARY_FOLDER else []
-        if not lights:
-            continue
-        want = _light_need(lights)
-        choice = darks.select(sets, want, tol, session)
-        waiting = sum(r["ordner"] == "darks" and r["geladen"] != astro.NOT_FOUND for r in on_card(out, session))
-        needs.append(dict(dark_status({"need": want, "choice": choice, "tol": tol}), session=session,
-                          lights=len(lights), on_card=waiting))
-    rows = []
-    for s in sorted(sets, key=lambda s: (s["iso"] or 0, s["exposure"] or 0, s["temp"] or 0)):
-        used = [n["session"] for n in needs if n["set"] and n["set"]["id"] == s["id"]]
-        rows.append(dict(darks.public(s), used_by=used))
-    return {"sets": rows, "needs": needs, "tol": tol, "good_n": darks.GOOD_N}
-
-
-def frame_sets(out, session, library):
-    """Rohbilder je Typ für eine Sitzung. Darks kommen nach ISO, Zeit und Temperatur aus allen Sitzungen (darks.py).
-    Fehlen Bias oder Flats in der Sitzung, kommen die Rohbilder des passenden Masters aus der Bibliothek (über
-    SOURCE/FIRSTIMG im FITS-Kopf) – für PixInsight, das nur XISF-Masters annimmt.
-    → {Typ: {"files": [...], "from": Sitzung oder None, "master": Bibliothekseintrag oder None}}"""
-    base = session_path(out, session)
-    sets = {t: {"files": _raws(os.path.join(base, f)), "from": None, "master": None, "skipped": 0}
-            for f, t in FRAME_FOLDERS.items()}
-    lights = sets["light"]["files"]
-    if not lights:
-        lights = [p for p in _files(os.path.join(base, "lights")) if kind_of(p) == "jpeg"]
-        sets["light"]["files"] = lights
-    if not lights:
-        return sets
-    m = meta_of(lights[len(lights) // 2])
-    flats = [p for p in sets["flat"]["files"] if _matches(meta_of(p), "flat", m)]
-    fm = meta_of(flats[len(flats) // 2]) if flats else {}
-    sets["dark"] = _pick_darks(out, session, library, lights)
-    for kind in ("bias", "flat", "darkflat"):                  # nur Kalibrierbilder, die zu den Lights passen
-        ref = fm if kind == "darkflat" else m
-        keep = [p for p in sets[kind]["files"] if _matches(meta_of(p), kind, ref)]
-        sets[kind]["skipped"] = len(sets[kind]["files"]) - len(keep)
-        sets[kind]["files"] = keep
-    if library is None:
-        return sets
-    want = {"bias": dict(iso=m.get("iso")), "flat": dict(optics=calib.optics_of(m))}
-    for kind, args in want.items():
-        if sets[kind]["files"]:
-            continue
-        e = library.best(kind, model=m.get("model"), **args)
-        if not e:
-            continue
-        sets[kind]["master"] = e
-        src = e.get("source")
-        folder = os.path.join(_astro(out), src, calib.KINDS[kind]["source"]) if src else None
-        if folder and os.path.isdir(folder) and src != session:
-            groups = calib.group_frames(_raws(folder), by_exposure=kind != "flat")
-            hit = next((g for g in groups if e.get("first") in [os.path.basename(p) for p, _ in g[2]]), None)
-            if hit:
-                sets[kind]["files"] = [p for p, _ in hit[2]]
-                sets[kind]["from"] = src
+def _frame_sets(out, session, choice):
+    base, sets = session_path(out, session), {}
+    for folder, t in FRAME_FOLDERS.items():
+        own, s = _raws(os.path.join(base, folder)), choice[t]["set"] if t in choice else None
+        files = (saetze.files(s) if s else []) if t in choice else own
+        if t == "light" and not own:
+            files = [p for p in _files(os.path.join(base, folder)) if kind_of(p) == "jpeg"]
+        sets[t] = {"files": files, "from": s["session"] if files and s and s["session"] != session else None,
+                   "master": s["master"] if s else None, "skipped": len(set(own) - set(files)),
+                   "text": choice[t]["text"] if t in choice else ""}
     return sets
 
 
-def _matches(meta, kind, ref):
-    """Passt ein Kalibrierbild zu den Lights (bzw. ein Dark-Flat zu den Flats)? Unbekannte Werte zählen als passend."""
-    def same(a, b, tol):
-        return a is None or b is None or (abs(a - b) <= tol * max(abs(a), abs(b)) if tol else a == b)
-    if kind == "flat":
-        return not calib.optics_mismatch(calib.optics_of(ref), calib.optics_of(meta))[0]
-    if not same(meta.get("iso"), ref.get("iso"), 0):
-        return False
-    if kind == "darkflat":
-        return same(meta.get("exposure"), ref.get("exposure"), calib.DARKFLAT_TOL)
-    return True
+def frame_sets(out, session, library):
+    """Rohbilder je Typ für eine Sitzung. Die Kalibrierbilder kommen aus allen Sitzungen und der Bibliothek – es zählen
+    nur ihre Daten (saetze.py), nicht, in welchem Ordner sie liegen.
+    → {Typ: {"files": [...], "from": andere Sitzung oder None, "master": Bibliothekseintrag oder None,
+             "skipped": Bilder dieses Typs im Ordner der Sitzung, die nicht genommen werden, "text": Begründung}}"""
+    return _frame_sets(out, session, _choose(out, session, library)[2])
+
+
+def _sessions(out):
+    """Alle Sitzungen, die neueste zuerst."""
+    base = _astro(out)
+    return [n for n in sorted(os.listdir(base), reverse=True) if n != calib.LIBRARY_FOLDER and not n.startswith(".")
+            and os.path.isdir(os.path.join(base, n))] if os.path.isdir(base) else []
+
+
+def _card_counts(out, session):
+    """→ (Typ → RAWs, die noch auf der Speicherkarte liegen; Typ → dort schon vergeblich gesuchte)."""
+    card, lost = {}, {}
+    for r in on_card(out, session):
+        counts, ftype = lost if r["geladen"] == astro.NOT_FOUND else card, FRAME_FOLDERS[r["ordner"]]
+        counts[ftype] = counts.get(ftype, 0) + 1
+    return card, lost
+
+
+def calib_overview(out, library):
+    """Kalibrierbilder: alle Sätze, nach Typ, ISO, Zeit und Temperatur sortiert, dazu je Sitzung mit RAW-Lights, was
+    sie braucht und bekommt."""
+    b, needs, used, rows = bestand(out, library), [], {}, []
+    for session in _sessions(out):
+        lights = _raws(os.path.join(_astro(out), session, "lights"))
+        if not lights:
+            continue
+        choice = b.choose(lights)
+        needs.append({"session": session, "lights": len(lights), "need": saetze.public_need(choice["need"]),
+                      "on_card": _card_counts(out, session)[0],
+                      "calib": {k: saetze.public_choice(choice[k], b) for k in saetze.KINDS}})
+        for k in saetze.KINDS:
+            if choice[k]["set"]:
+                used.setdefault(choice[k]["set"]["id"], []).append(session)
+    for kind in saetze.KINDS:
+        for s in sorted(b.sets(kind), key=lambda s: (s["iso"] or 0, s["exposure"] or 0, s["temp"] or 0,
+                                                     s["date"] or "")):
+            if kind == "flat":
+                b.look(s)                                # Lichtabfall und Helligkeit für die Tabelle
+            rows.append(dict(saetze.public(s, b), used_by=used.get(s["id"], [])))
+    return {"sets": rows, "needs": needs, "tol": b.tol, "good_n": saetze.GOOD_N, "min_n": calib.MIN_FRAMES}
 
 
 def _link(src, dest):
@@ -870,13 +863,28 @@ def _fresh_dir(path):
         f.write("Von 6D Studio erzeugt – wird beim nächsten Export ersetzt.\n")
 
 
-def wbpp_name(path, ftype):
+def wbpp_name(path, ftype, nr=1):
     """Dateiname für WBPP: Typ-Präfix weg, Typ als letztes Wort – „DARKFLAT_…_0001.CR2“ → „…_0001_DARK.CR2“."""
     stem, ext = os.path.splitext(os.path.basename(path))
     prefix = astro.FRAME_TYPES[ftype]["prefix"] + "_"
     if stem.upper().startswith(prefix):
         stem = stem[len(prefix):]
-    return "%s_%s%s" % (stem, WBPP_FOLDERS[ftype].upper(), ext)
+    return "%s%s_%s%s" % (stem, "_%d" % nr if nr > 1 else "", WBPP_FOLDERS[ftype].upper(), ext)
+
+
+def wbpp_places(sets):
+    """Platz jedes Rohbilds in Rohbilder/ → {Typ: [(Pfad, „Dark/…_DARK.CR2“), …]}. Darks und Dark-Flats teilen sich
+    einen Ordner: Gleiche Kameranamen (IMG_0001) aus zwei Sitzungen bekommen eine Nummer."""
+    taken, places = set(), {}
+    for ftype, s in sets.items():
+        places[ftype] = []
+        for p in s["files"]:
+            nr, rel = 1, None
+            while rel is None or rel in taken:
+                rel, nr = "%s/%s" % (WBPP_FOLDERS[ftype], wbpp_name(p, ftype, nr)), nr + 1
+            taken.add(rel)
+            places[ftype].append((p, rel))
+    return places
 
 
 def wbpp_type(path):
@@ -924,14 +932,13 @@ def export_pixinsight(out, session, library):
     if not sets["light"]["files"]:
         raise ValueError("Keine Lights in %s" % session)
     _refresh_export(dest)
-    counts, rows = {}, []
+    counts, rows, places = {}, [], wbpp_places(sets)
     for ftype, s in sets.items():
         if not s["files"]:
             continue
-        sub = os.path.join(inp, WBPP_FOLDERS[ftype])
-        os.makedirs(sub, exist_ok=True)
-        for p in s["files"]:
-            _link(p, os.path.join(sub, wbpp_name(p, ftype)))
+        os.makedirs(os.path.join(inp, WBPP_FOLDERS[ftype]), exist_ok=True)
+        for p, rel in places[ftype]:
+            _link(p, os.path.join(inp, rel))
             m = meta_of(p)
             rows.append({"typ": ftype, "datei": p, "zeit": m.get("time") or "", "iso": m.get("iso") or "",
                          "belichtung_s": m.get("exposure") or "", "temp_c": m.get("temp") if m.get("temp") is not None
@@ -964,13 +971,9 @@ def export_pixinsight(out, session, library):
                                                 " – aus %s" % s["from"] if s["from"] else "",
                                                 " – %d nicht passende weggelassen" % s["skipped"]
                                                 if s["skipped"] else ""))
-    if sets["dark"].get("need"):
-        notes += ["", dark_status(sets["dark"])["text"], ""]
-    for ftype in ("bias", "dark", "flat"):
-        if not counts.get(ftype):
-            m = sets[ftype]["master"]
-            notes.append("  %-9s fehlt%s" % (WBPP_FOLDERS[ftype], " – Master %s ist FITS; WBPP nimmt Masters nur als "
-                                             "XISF" % m["name"] if m else ""))
+    notes += [""] + [sets[t]["text"] for t in saetze.KINDS if sets[t]["text"]]
+    notes += ["Master %s ist FITS – WBPP nimmt Masters nur als XISF." % sets[t]["master"]["name"]
+              for t in saetze.KINDS if sets[t]["master"] and not counts.get(t)]
     with open(os.path.join(dest, "LIESMICH.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(notes) + "\n")
     return {"folder": dest, "input": inp, "counts": counts,
@@ -1247,8 +1250,12 @@ def wbpp_problem(wbpp, since):
     if not files:
         return ""
     with open(max(files, key=os.path.getmtime), encoding="utf-8", errors="replace") as f:
-        errors = [re.sub(r"^\[[^\]]*\]\s*", "", line).strip() for line in f if "*** Error" in line]
-    return " · ".join(re.sub(r"<[^>]+>", "", e) for e in errors[:2])
+        errors = [re.sub(r"^\[[^\]]*\]\s*|<[^>]+>", "", line).strip() for line in f if "*** Error" in line]
+    if any("initial linear transformation" in e for e in errors):
+        return ("Die Lights ließen sich nicht aneinander ausrichten, WBPP fand zu wenige gemeinsame Sterne. Meist sind "
+                "es Strichspuren (Nachführung), Unschärfe, Wolken oder verschiedene Ausschnitte – „Lights prüfen“ in "
+                "Schritt 1 zeigt es je Bild.")
+    return " · ".join(list(dict.fromkeys(errors))[:2])
 
 
 def _tree_size(path):
@@ -1457,7 +1464,7 @@ def siril_script(sets, black=2047):
     bias = stack_raw("biases", "bias", "Bias", "-nonorm", "bias_stacked") if has["bias"] else master("bias")
     offset = bias or '"=%d"' % black
     darkflat = (stack_raw("darkflats", "darkflat", "Dark-Flats", "-nonorm", "darkflat_stacked")
-                if has["darkflat"] else None)
+                if has["darkflat"] else master("darkflat"))
     if has["flat"]:
         cal = "-dark=%s" % darkflat if darkflat else "-bias=%s" % offset
         flat = stack_raw("flats", "flat", "Flats", "-norm=mul", "pp_flat_stacked", calibrate=cal)

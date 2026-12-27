@@ -19,6 +19,7 @@ import astro  # noqa: E402
 import calib  # noqa: E402
 import gallery  # noqa: E402
 import imaging  # noqa: E402
+import saetze  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("sim6d_gal", os.path.join(ROOT, "sim", "sim6d.py"))
 sim = importlib.util.module_from_spec(_spec)
@@ -216,20 +217,25 @@ class TestNurAufDerKarte(unittest.TestCase):
                                      "ordner": t["folder"], "start": start, "belichtung_geplant_s": exposure,
                                      "belichtung_ist_s": exposure, "geladen": loaded})
 
+    @staticmethod
+    def warned(sm):
+        """Wovor die Oberfläche warnt (calWarn): Was noch auf der Karte liegt, fehlt nicht."""
+        return [t for t, c in sm["calib"].items() if c["state"] == "warn" and not sm["on_card"].get(t)]
+
     def test_zaehlt_nur_fehlende_raws(self):
         self.assertEqual([r["datei"] for r in gallery.on_card(self.a.out, SESSION)],
                          ["DARK_x_0001.CR2", "DARK_x_0002.CR2"])                 # ohne die JPEGs
         sm = gallery.session_summary(self.a.out, SESSION, None)
         self.assertEqual(sm["on_card"], {"dark": 2})
-        self.assertEqual([h for h in sm["hints"] if "Darks" in h], [])           # „keine Darks“ wäre falsch
-        self.assertTrue(any("Keine Flats" in h for h in sm["hints"]))
+        self.assertEqual(self.warned(sm), ["flat"])                              # „keine Darks“ wäre falsch
+        self.assertIn("keine Flats", sm["calib"]["flat"]["text"])
         self.a.raw(os.path.join(self.a.base, "darks", "DARK_x_0001.CR2"))        # von Hand kopiert
         self.a.raw(os.path.join(self.a.base, "verworfen", "darks", "DARK_x_0002.CR2"))
         self.assertEqual(gallery.on_card(self.a.out, SESSION), [])
         self.row("flat", "FLAT_x_0001.CR2", "IMG_0004.CR2", "2026-11-18 23:33:00", astro.NOT_FOUND)
         sm = gallery.session_summary(self.a.out, SESSION, None)                  # gelöscht: keine Warnung mehr
         self.assertEqual((sm["on_card"], sm["not_found"]), ({}, {"flat": 1}))
-        self.assertTrue(any("Keine Flats" in h for h in sm["hints"]))
+        self.assertIn("flat", self.warned(sm))
         os.remove(os.path.join(self.a.base, "serie.csv"))
         self.row("dark", "../../boese.CR2", "IMG_0003.CR2", "2026-11-18 23:32:00")
         self.assertEqual(gallery.on_card(self.a.out, SESSION), [])               # nur Dateien der Sitzung
@@ -356,8 +362,8 @@ class TestWeitergeben(unittest.TestCase):
             shutil.rmtree(os.path.join(self.a.base, folder))
         other = os.path.join(self.a.out, "Astro", "2026-11-10_Darks", "darks")
         darks = [self.a.raw(os.path.join(other, "DARK_x_%04d.CR2" % i)) for i in range(1, 4)]
-        dark = calib.build_master(self.lib, "dark", calib.group_frames(darks)[0][2], log=lambda *a: None,
-                                  source="2026-11-10_Darks")
+        dark = calib.build_master(self.lib, "dark", saetze.group(darks, "2026-11-10_Darks")[0]["frames"],
+                                  log=lambda *a: None, source="2026-11-10_Darks")
         sets = gallery.frame_sets(self.a.out, SESSION, self.lib)
         self.assertEqual((len(sets["dark"]["files"]), sets["dark"]["from"]), (3, "2026-11-10_Darks"))   # für WBPP
         res = gallery.prepare_siril(self.a.out, SESSION, self.lib)
@@ -426,7 +432,8 @@ class TestNachbearbeitung(unittest.TestCase):
     @unittest.skipUnless(HAS_NUMPY and imaging.rawpy is not None, "braucht numpy und rawpy (venv)")
     def test_lights_pruefen_findet_anderes_feld_und_wolken(self):
         field_a, field_b = sim.make_stars(seed=6), sim.make_stars(seed=17)
-
+        self.a.sensor.rnd.seed(6)                                      # Im kleinen Bild passt sonst jedes 100. Mal
+                                                                       # zufällig das fremde Sternfeld
         def light(i, stars):
             px = self.a.sensor.frame(30, 1600, 15.0, sky=(4, 9, 6.3), stars=stars, sigma=1.2)
             meta = {"exposure": 30, "iso": 1600, "temp": 15.0, "time": "2026:11:18 23:%02d:00" % i, "fnumber": 2.8,
@@ -455,6 +462,24 @@ class TestNachbearbeitung(unittest.TestCase):
         gallery.cull(self.a.out, res["suggest"])
         sm = gallery.session_summary(self.a.out, SESSION, None)["check"]
         self.assertEqual((sm["kept"], sm["out"], sm["suggest"], sm["stale"]), (4, 3, [], False))
+
+    @unittest.skipUnless(HAS_NUMPY and imaging.rawpy is not None, "braucht numpy und rawpy (venv)")
+    def test_strichspuren_an_gerechneten_bildern(self):
+        """Montierung aus: Aus jedem Stern wird ein Strich. Gemessen wie an echten RAWs, erkannt vor dem Stapeln."""
+        field = sim.make_stars(seed=6)
+        folder = os.path.join(self.a.base, "lights")
+        shutil.rmtree(folder, True)
+        os.makedirs(folder)
+        for i in range(1, 4):
+            stars = [(s[0] + 16 * k, s[1] + 12 * k) + tuple(s[2:]) for s in field for k in range(8)]
+            px = self.a.sensor.frame(30, 1600, 15.0, sky=(4, 9, 6.3), stars=stars, sigma=1.2)
+            with open(os.path.join(folder, "LIGHT_x_20261118-23%02d00_ISO1600_30s_f2.8_%04d.CR2" % (i, i)), "wb") as f:
+                f.write(sim.dng_bytes(px, {"exposure": 30, "iso": 1600, "temp": 15.0,
+                                           "time": "2026:11:18 23:%02d:00" % i}))
+        self.assertIn("In allen 3 Lights sind die Sterne Striche", gallery.stack_problem(self.a.out, SESSION))
+        res = gallery.check_lights(self.a.out, SESSION)
+        self.assertEqual((res["good"], len(res["suggest"])), (0, 3))
+        self.assertTrue(res["hopeless"])
 
 
 # Zeilen wie aus dem echten Lauf von WBPP 3.1.2 (PixInsight 1.9.6) mit studio/pixinsight/6d-wbpp-ereignisse.js
@@ -637,6 +662,11 @@ class TestPixInsight(unittest.TestCase):
             f.write("[2026-11-20 01:00:00] *** Error: <raw>No light frames</raw> found\n")
         with self.assertRaisesRegex(ValueError, "No light frames found"):
             gallery.collect_wbpp(dest, time.time())
+        with open(os.path.join(wbpp, "logs", "20261120010000.log"), "a") as f:
+            f.write("[2026-11-20 01:02:00] *** Error: Unable to find an initial linear transformation.\n" * 8)
+        with self.assertRaisesRegex(ValueError, "nicht aneinander ausrichten.*Strichspuren") as e:
+            gallery.collect_wbpp(dest, time.time())
+        self.assertNotIn("***", str(e.exception))
 
     def test_wbpp_absturz_bei_lokaler_normalisierung(self):
         """PixInsight 1.9.6 stürzte einmal mitten in der lokalen Normalisierung ab (SIGABRT). Dann: Zwischenbilder

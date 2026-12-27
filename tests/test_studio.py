@@ -3,11 +3,14 @@
 Ausführen:  python3 -m unittest discover -s tests -v
 """
 import importlib.util
+import inspect
 import os
+import re
 import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.environ["OUT"] = tempfile.mkdtemp(prefix="6d-studio-test-")   # keine Testdateien in ~/Pictures
@@ -179,6 +182,42 @@ class TestNamenskonvention(unittest.TestCase):
         self.assertEqual(self.astro.next_index(d, "light"), 13)
         self.assertEqual(self.astro.next_index(d, "bias"), 1)
         self.assertEqual(self.astro.next_index(os.path.join(d, "fehlt"), "light"), 1)
+
+
+class TestOberflaeche(unittest.TestCase):
+    """Seite und Studio passen zusammen: Die Seite ist immer die neue, das Studio erst nach dem Neustart."""
+
+    def test_adressen_und_version(self):
+        with open(studio.INDEX_HTML, encoding="utf-8") as f:
+            page = f.read()
+        reads = set(re.findall(r'"(/api/[^"]+)"', inspect.getsource(studio.Handler.do_GET)))
+        self.assertEqual(set(re.findall(r"/api/[a-z0-9./]+", page)) - reads - set(studio.Handler.ACTIONS), set())
+        self.assertEqual([m for m in studio.Handler.ACTIONS.values() if not hasattr(studio.Studio, m)], [])
+        self.assertEqual(re.findall(r"const API = (\d+);", page), [str(studio.API)])
+
+
+@unittest.skipIf(studio.imaging.missing(), "numpy/rawpy fehlen")
+class TestNachstacken(unittest.TestCase):
+    """„Einlesen“, während schon ein Stapel läuft: dazu, oder den laufenden beenden und neu beginnen."""
+
+    def test_dazu_oder_neu(self):
+        for session, n in (("2026-12-01_A", 2), ("2026-12-01_B", 1)):
+            folder = os.path.join(studio.ASTRO_DIR, session, "lights")
+            os.makedirs(folder)
+            for i in range(n):
+                open(os.path.join(folder, "%s%d.CR2" % (session[-1], i)), "wb").close()
+        st, read = make_studio(self), {"session": "2026-12-01_A"}
+        with mock.patch.object(studio.livestack.LiveStack, "_start"):          # ohne Rechenthread
+            st.act_live_folder(read)
+            first = st.live
+            self.assertEqual((len(first.items), first.out_dir.split(os.sep)[-2]), (2, "2026-12-01_A"))
+            with self.assertRaisesRegex(studio.CameraError, "schon im Stapel"):
+                st.act_live_folder(read)
+            st.act_live_folder({"session": "2026-12-01_B"})
+            self.assertEqual((st.live is first, len(first.items)), (True, 3))  # dazu
+            st.act_live_folder({"session": "2026-12-01_B", "fresh": True})
+            self.assertEqual((first.active, len(first.items)), (False, 3))     # der alte wird fertig und gespeichert
+            self.assertEqual((len(st.live.items), st.live.out_dir.split(os.sep)[-2]), (1, "2026-12-01_B"))
 
 
 class TestLupe(unittest.TestCase):

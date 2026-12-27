@@ -84,16 +84,18 @@ ASTRO_DIR = os.path.join(OUT, "Astro")              # Serien für Stacking (sieh
 sys.path.insert(0, HERE)                            # -I lässt den Skriptordner sonst weg
 import astro  # noqa: E402
 import calib  # noqa: E402
-import darks  # noqa: E402
 import gallery  # noqa: E402
 import himmel  # noqa: E402
 import imaging  # noqa: E402
 import livestack  # noqa: E402
 import ptpusb  # noqa: E402
 import rechner  # noqa: E402
+import saetze  # noqa: E402
 
 LIBRARY_DIR = os.path.join(ASTRO_DIR, calib.LIBRARY_FOLDER)
 DOWNLOAD_MODES = ("all", "raw", "jpeg", "none")    # was eine Serie auf den Mac lädt
+API = 3                                            # wie in 6d-studio.html: Die Seite lädt der Browser immer neu, das
+                                                   # Studio läuft aber mit der alten Fassung weiter, bis es neu startet
 
 # ---------------------------------------------------------------- Protokoll-Konstanten
 INIT_CMD_REQ, INIT_CMD_ACK, INIT_EVT_REQ, INIT_EVT_ACK, INIT_FAIL = 1, 2, 3, 4, 5
@@ -365,7 +367,9 @@ class Studio:
         self.library = calib.Library(LIBRARY_DIR)
         self.live = None                    # livestack.LiveStack
         self.master_job = None              # Master-Erstellung (läuft im Hintergrund)
-        self.last_light = None              # ISO, Zeit, Temperatur der letzten Lights (für passende Darks)
+        self._master_lock = threading.Lock()    # ein Master nach dem anderen
+        self.last_light = None              # ISO, Zeit, Temperatur, Optik des letzten Lights (für passende Sätze)
+        self.last_file = None               # seine Datei – an ihrem Himmel misst sich, ob Flats zur Optik gehören
         self.used_index = {}                # (Ordner, Typ) → höchste vergebene Bildnummer (Downloads hinken nach)
         self.last_flat = None               # ISO, Zeit (Median), Blende, Helligkeit der letzten Flats (für Dark-Flats)
         self.gallery_job = None             # Auftrag der Nachbearbeitung (Prüfen, Siril)
@@ -1105,12 +1109,12 @@ class Studio:
             raise CameraError("%s: Moduswahlrad auf %s stellen" % (label, "Av" if ftype == "flat" else "M"))
         if ftype in ("bias", "darkflat") and self.props.get(P_AEMODE) not in (None, 3):
             raise CameraError("%s: Moduswahlrad auf M stellen – das Studio stellt die Zeit ein" % label)
-        need = self._dark_need(body.get("need")) if ftype == "dark" else None    # Darks nach Bedarf einer Sitzung
-        if need and bulb:
+        need = self._calib_need(body.get("need"), ftype)     # Darks oder Bias nach dem Bedarf einer Sitzung
+        if need and ftype == "dark" and bulb:
             exposure = need["exposure"]
         if bulb and exposure <= 0:
             raise CameraError("Belichtungszeit für Bulb angeben")
-        download = body.get("download", "all" if ftype == "light" else "none")
+        download = body.get("download", "all" if ftype == "light" else "raw")    # Kalibrierbilder: für die Bibliothek
         download = {True: "all", False: "none", None: "none"}.get(download, download)
         if download not in DOWNLOAD_MODES:
             raise CameraError("Unbekannte Download-Einstellung")
@@ -1125,7 +1129,8 @@ class Studio:
                 raise CameraError("Es wird gerade ein Master erstellt – bitte warten")
             download = "raw"
         if need:                                             # erst jetzt: alles geprüft, Kamera einstellen
-            self._match_exposure(need["iso"], None if bulb else need["exposure"], "Darks wie die Lights")
+            self._match_exposure(need["iso"], None if bulb or ftype == "bias" else need["exposure"],
+                                 "%s wie die Lights" % saetze.NAMES[ftype])
         if master and ftype == "dark":                       # z. B. Kamera steht noch auf 1/4000 von den Bias
             exp = exposure if bulb else shutter_seconds(self.props.get(P_SHUTTER))
             if not exp:
@@ -1133,9 +1138,10 @@ class Studio:
             if exp < calib.DARK_MIN_EXPOSURE:
                 raise CameraError("Darks mit %s wären nur Bias – an der Kamera die Zeit der Lights einstellen (ab 1 s)"
                                   % ("%g s" % exp if bulb else fmt_shutter(self.props.get(P_SHUTTER))))
-        elif ftype == "dark" and download in ("all", "raw") and count >= calib.MIN_FRAMES and not imaging.missing():
+        elif ftype in calib.KINDS and download in ("all", "raw") and count >= calib.MIN_FRAMES \
+                and not imaging.missing():                   # geladene Kalibrierbilder: der Master entsteht von selbst
             exp = exposure if bulb else shutter_seconds(self.props.get(P_SHUTTER))
-            master = bool(exp and exp >= calib.DARK_MIN_EXPOSURE)    # geladene Darks: von selbst in die Verwaltung
+            master = ftype != "dark" or bool(exp and exp >= calib.DARK_MIN_EXPOSURE)
         if ftype == "bias":                                          # kürzeste Zeit einstellen
             fastest = max(self.avail.get(P_SHUTTER) or [0])
             if fastest:
@@ -1169,24 +1175,27 @@ class Studio:
         while self.props.get(code) != value and time.time() < end:
             time.sleep(0.05)
 
-    def _dark_need(self, need):
-        """Bedarf einer Sitzung (ISO, Zeit, Temperatur der Lights) prüfen – bevor die Kamera verstellt wird."""
-        if not need:
+    def _calib_need(self, need, ftype):
+        """Bedarf einer Sitzung prüfen, bevor die Kamera verstellt wird: Darks brauchen ISO, Zeit und Temperatur der
+        Lights, Bias nur die ISO."""
+        if not need or ftype not in ("dark", "bias"):
             return None
         try:
             iso, exposure = int(need["iso"]), float(need["exposure"])
             temp = float(need["temp"]) if need.get("temp") is not None else None
         except (KeyError, TypeError, ValueError):
             raise CameraError("Bedarf der Lights unvollständig (ISO und Zeit)") from None
-        if exposure < calib.DARK_MIN_EXPOSURE:
+        if ftype == "dark" and exposure < calib.DARK_MIN_EXPOSURE:
             raise CameraError("Lights mit 1/%d s brauchen keine Darks – Bias genügen" % round(1 / max(exposure, 1e-4)))
         if not any(fmt_iso(c) == str(iso) for c in self.avail.get(P_ISO) or []):
             raise CameraError("ISO %d lässt sich an der Kamera gerade nicht einstellen" % iso)
+        if ftype == "bias":
+            return {"iso": iso, "exposure": exposure, "temp": None, "tol": self.library.dark_tol}
         if not self.is_bulb_mode():
             if self.props.get(P_AEMODE) != 3:
                 raise CameraError("Darks: Moduswahlrad auf B oder M stellen")
             times = [shutter_seconds(c) for c in self.avail.get(P_SHUTTER) or []]
-            if not any(t and darks.same_exposure(t, exposure) for t in times):
+            if not any(t and saetze.same_exposure(t, exposure) for t in times):
                 raise CameraError("%g s gibt es im Modus M nicht – Moduswahlrad auf B stellen" % exposure)
         return {"iso": iso, "exposure": exposure, "temp": temp, "tol": self.library.dark_tol}
 
@@ -1246,6 +1255,8 @@ class Studio:
                     threading.Thread(target=self.master_from_series, args=(s,), daemon=True).start()
                 else:
                     self.log("Kein Master: nur %d Bilder (mindestens %d)" % (s["done"], calib.MIN_FRAMES))
+            elif s["type"] in calib.KINDS:
+                self.calib_changed()
 
     def series_frame(self, s, index):
         start = time.time()
@@ -1310,9 +1321,11 @@ class Studio:
             raise CameraError("Der Live-Stack läuft schon")
         session = session or astro.session_dir(ASTRO_DIR, body.get("target"), time.time())
         opts = {k: body.get(k) for k in livestack.LiveStack.OPTIONS}
-        self.live = livestack.LiveStack(self.library, os.path.join(session, "livestack"), opts, self.log)
-        self.log("▶︎ Live-Stack an – jedes neue Light wird eingerechnet (Kalibrierung: Bias %s, Dark %s, Flat %s)" % (
-            opts.get("bias") or "auto", opts.get("dark") or "auto", opts.get("flat") or "auto"))
+        self.live = livestack.LiveStack(self._finder(), os.path.join(session, "livestack"), opts, self.log)
+        words = {"auto": "automatisch", "none": "keins", "ask": "wird angeboten"}
+        self.log("▶︎ Live-Stack an – jedes neue Light wird eingerechnet (Kalibrierung: %s)" % ", ".join(
+            "%s %s" % (calib.KINDS[k]["label"], words.get(self.live.opts[k], "von Hand gewählt"))
+            for k in ("bias", "dark", "flat")))
 
     def act_live_stop(self, body):
         self._live_or_error().finish()
@@ -1320,6 +1333,22 @@ class Studio:
 
     def act_live_reset(self, body):
         self._live_or_error().reset()
+
+    def act_live_use(self, body):
+        """Bias, Dark oder Flat des Live-Stacks wechseln, z. B. ein angebotenes Flat nehmen: stapelt alle Lights neu."""
+        live, kind, choice = self._live_or_error(), body.get("kind"), body.get("choice")
+        if kind not in ("bias", "dark", "flat"):
+            raise CameraError("Unbekannter Kalibriertyp")
+        text = {"auto": "automatisch", "none": "keine", "ask": "werden angeboten"}.get(choice)
+        if text is None:
+            s = self._bestand().find(choice)
+            if not s or s["kind"] != kind:
+                raise CameraError("%s nicht gefunden" % saetze.NAMES[kind])
+            text = saetze.label(s)
+        n = live.use(kind, choice)
+        again = " – %d Lights werden neu gestapelt" % n if n else ""
+        self.log("Live-Stack: %s %s%s" % (saetze.NAMES[kind], text, again))
+        return {"count": n}
 
     def act_live_view(self, body):
         self._live_or_error().set_view(body.get("stretch"), body.get("black"), body.get("flatten"))
@@ -1337,7 +1366,8 @@ class Studio:
             raise CameraError(str(e)) from None
 
     def act_live_folder(self, body):
-        """Vorhandene Lights einer Sitzung (nach)stacken – zum Ausprobieren auch ohne Kamera."""
+        """Vorhandene Lights einer Sitzung (nach)stacken – auch ohne Kamera. Läuft schon ein Stapel, kommen sie dazu;
+        mit fresh wird er vorher beendet und gespeichert."""
         session = body.get("session") or ""
         try:
             files = calib.source_files(ASTRO_DIR, session, "lights")
@@ -1347,13 +1377,15 @@ class Studio:
         files = raws or [f for f in files if imaging.kind_of(f) == "jpeg"]
         if not files:
             raise CameraError("Keine Lights in %s" % session)
+        if body.get("fresh") and self.live_running():
+            self.act_live_stop({})
         if not self.live_running():
             self.act_live_start(body, session=os.path.join(ASTRO_DIR, session))
-        for f in files:
-            self.live.add(f)
-        self.log("Live-Stack: %d Lights aus %s eingereiht" % (len(files), session))
+        n = sum(self.live.add(f) for f in files)
+        if not n:
+            raise CameraError("Alle Lights aus %s sind schon im Stapel" % session)
+        self.log("Live-Stack: %d Lights aus %s eingereiht" % (n, session))
 
-    # ---------- Kalibrier-Bibliothek (calib.py)
     # ---------- Bildverwaltung (gallery.py)
     def gallery_roots(self):
         """Ablagen: die des Studios zuerst, dazu die Kamera- bzw. Simulator-Ablage – so zeigt die Bildverwaltung
@@ -1387,10 +1419,11 @@ class Studio:
         home = os.path.expanduser("~")
         pi = gallery.pixinsight_cli(found)
 
-        def dark_sets(path):
-            return len(darks.collection(os.path.join(path, "Astro"), self._library_for(path)))
+        def sets(path):
+            b = gallery.bestand(path, self._library_for(path))
+            return sum(len(b.sets(k)) for k in saetze.KINDS)
         return {"roots": [dict(r, path=r["path"].replace(home, "~"), index=gallery.index(r["path"]),
-                               darks=dark_sets(r["path"])) for r in self.gallery_roots()],
+                               sets=sets(r["path"])) for r in self.gallery_roots()],
                 "tools": gallery.tools_info(found), "siril": bool(gallery.siril_cli(found)),
                 "pixinsight": bool(pi), "wbpp": bool(pi and gallery.wbpp_script(pi)), "rechner": self.rechner_info(),
                 "mldenoise": os.path.basename(gallery.find_model(MODEL_DIRS) or "") or None,
@@ -1528,8 +1561,9 @@ class Studio:
                                                                                   detail=name))
             job["check"] = {k: res[k] for k in ("n", "main", "fields", "other_field", "first_other")}
             job["check"]["suggest"] = len(res["suggest"])
-            job["check"]["time"] = res["time"]
-            self.log("Lights geprüft: %d im Hauptfeld, %d auffällig" % (res["main"], len(res["suggest"])))
+            job["check"].update(time=res["time"], good=res["good"], hopeless=res["hopeless"])
+            self.log("Lights geprüft: %d in Ordnung, %d auffällig%s" % (
+                res["good"], len(res["suggest"]), " – " + res["hopeless"] if res["hopeless"] else ""))
         self._start_job("check", "Lights prüfen", body.get("root"), session, work)
 
     def gallery_selection(self, root, session):
@@ -1603,8 +1637,9 @@ class Studio:
             dt = max(time.time() - t0, 0.1)
             self.log("✔︎ %d RAWs von der Karte geladen (%.1f MB/s)%s" % (
                 len(todo), total / 1e6 / dt, " – Warnung: " + job["warnings"][0] if job["warnings"] else ""))
-            if any(r["ordner"] == "darks" for r in todo):
-                self.build_dark_masters(session)
+            if any(r["ordner"] != "lights" for r in todo):
+                self.build_masters(names={r["datei"] for r in todo})
+                self.calib_changed()
         self._start_job("fetch", "Von der Kamera laden", body.get("root"), session, work)
 
     def _wait_for_shots(self, job):
@@ -1614,6 +1649,14 @@ class Studio:
                 return                                   # der nächste Befehl meldet es
             job["detail"] = "wartet, bis die laufende Aufnahme fertig ist"
             time.sleep(0.3)
+
+    @staticmethod
+    def _lights_ok(job, out, session):
+        """Mit Strichspuren oder ohne Fokus scheitert jedes Programm – das vorher sagen, nicht nach Minuten."""
+        job["step"] = "Lights ansehen"
+        problem = gallery.stack_problem(out, session)
+        if problem:
+            raise RuntimeError(problem)
 
     def act_gallery_stack(self, body):
         """Mit Siril oder PixInsight (WBPP) vorverarbeiten und stapeln; danach die Zwischenbilder löschen."""
@@ -1625,6 +1668,7 @@ class Studio:
             return self._stack_rechner(out, session, body.get("root"))
 
         def work(job):
+            self._lights_ok(job, out, session)
             res = gallery.prepare_siril(out, session, self._library_for(out))
             job["steps"] = res["steps"]
             t0 = time.time()
@@ -1648,6 +1692,7 @@ class Studio:
             raise CameraError("WBPP nicht gefunden – PixInsight 1.9.6 oder neuer nötig")
 
         def work(job):
+            self._lights_ok(job, out, session)
             res = gallery.prepare_wbpp(out, session, self._library_for(out), exe)
             job["step"] = "PixInsight startet, WBPP prüft die Bilder"
             t0 = time.time()
@@ -1861,6 +1906,7 @@ class Studio:
         rs = rechner.remote_session(self._root_label(out), session)
 
         def work(job):
+            self._lights_ok(job, out, session)
             res = gallery.export_pixinsight(out, session, self._library_for(out))
             if not res["lights_raw"]:
                 raise RuntimeError("Keine RAW-Lights in %s – WBPP braucht RAWs" % session)
@@ -1955,10 +2001,23 @@ class Studio:
             self.rechner_live = state
         return state
 
-    # ---------- Darkverwaltung (darks.py)
-    def darks_info(self, root):
+    # ---------- Kalibrierbilder und ihre Masters (saetze.py)
+    def _bestand(self):
+        return gallery.bestand(OUT, self.library)
+
+    def _finder(self):
+        """Wählt die Masters für den Live-Stack und baut fehlende – mit Fortschritt in master_job."""
+        return saetze.Finder(ASTRO_DIR, self.library, gallery.falloff_cache(OUT), self._build_for_live, self.log)
+
+    def calib_changed(self):
+        """Neue oder entfernte Kalibrierbilder: Die Oberfläche lädt neu, der Live-Stack sucht neue Angebote."""
+        self.library.changed()
+        if self.live:
+            self.live.look()
+
+    def calib_info(self, root):
         out = self._root(root)
-        return dict(gallery.darks_overview(out, self._library_for(out)),
+        return dict(gallery.calib_overview(out, self._library_for(out)),
                     own=os.path.realpath(out) == os.path.realpath(OUT))
 
     def _own_root(self, body):
@@ -1967,7 +2026,7 @@ class Studio:
             raise CameraError("Das geht nur in der Ablage dieses Studios")
         return out
 
-    def act_darks_tol(self, body):
+    def act_calib_tol(self, body):
         """Erlaubte Temperaturabweichung zwischen Darks und Lights."""
         try:
             tol = float(body.get("tol"))
@@ -1979,93 +2038,99 @@ class Studio:
         self._library_for(out).dark_tol = tol
         self.log("Darks: Temperatur darf um ±%g °C abweichen" % tol)
 
-    def act_darks_build(self, body):
-        """Fehlende Master-Darks bauen: ein Satz (id) oder alle."""
+    def act_calib_build(self, body):
+        """Fehlende oder überholte Masters bauen: ein Satz (id) oder alle."""
         self._own_root(body)
         problem = imaging.missing()
         if problem:
             raise CameraError("Master erstellen geht nicht: " + problem)
         if self.master_job and self.master_job["active"]:
             raise CameraError("Es wird gerade ein Master erstellt – bitte warten")
-        n = self.build_dark_masters(ids=[body["id"]] if body.get("id") else None)
+        n = self.build_masters(ids=[body["id"]] if body.get("id") else None)
         if not n:
-            raise CameraError("Alle Master-Darks sind aktuell")
+            raise CameraError("Alle Masters sind aktuell")
         return {"count": n}
 
-    def act_darks_remove(self, body):
-        """Satz aus der Verwaltung nehmen: Rohbilder nach verworfen/ (zurücklegen geht), der Master wird gelöscht."""
+    def act_calib_remove(self, body):
+        """Satz entfernen: Rohbilder nach verworfen/ (zurücklegen geht), der Master wird gelöscht."""
         out = self._root(body.get("root"))
         library = self._library_for(out)
-        s = next((s for s in darks.collection(os.path.join(out, "Astro"), library) if s["id"] == body.get("id")), None)
+        s = gallery.bestand(out, library).find(body.get("id"))
         if not s:
             raise CameraError("Satz nicht gefunden")
         try:
-            moved = gallery.cull(out, [gallery.rel_of(out, p) for p in darks.files(s)]) if s["raw"] else 0
+            moved = gallery.cull(out, [gallery.rel_of(out, p) for p in saetze.files(s)]) if s["raw"] else 0
             if s["master"]:
                 library.delete(s["master"]["id"])
         except (ValueError, OSError) as e:
             raise CameraError(str(e)) from None
-        library.changed()
-        self.log("Darks aus der Verwaltung: %s (%d Bilder)%s" % (
-            darks.label(s), s["n"], " → verworfen/" if moved else " – Master gelöscht"))
+        if library is self.library:
+            self.calib_changed()
+        else:
+            library.changed()
+        self.log("%s entfernt: %s (%d Bilder)%s" % (saetze.NAMES[s["kind"]], saetze.label(s), s["n"],
+                                                    " → verworfen/" if moved else " – Master gelöscht"))
         return {"moved": moved}
 
-    def act_library_delete(self, body):
-        try:
-            entry = self.library.get(body.get("id"))
-            if not entry:
-                raise ValueError("Master nicht gefunden")
-            self.library.delete(entry["id"])
-        except (ValueError, OSError) as e:
-            raise CameraError(str(e)) from None
-        self.log("Master gelöscht: %s" % entry["name"])
-
-    def act_library_build(self, body):
-        kind = body.get("kind")
-        if kind not in calib.KINDS:
-            raise CameraError("Unbekannter Master-Typ")
-        problem = imaging.missing()
-        if problem:
-            raise CameraError("Master erstellen geht nicht: " + problem)
-        if self.master_job and self.master_job["active"]:
-            raise CameraError("Es wird gerade ein Master erstellt – bitte warten")
-        try:
-            files = calib.source_files(ASTRO_DIR, body.get("session") or "", calib.KINDS[kind]["source"])
-        except ValueError as e:
-            raise CameraError(str(e)) from None
-        job = self._new_master_job(kind, body.get("session"))
-        threading.Thread(target=self._build_masters, args=(job, files), daemon=True,
-                         kwargs={"by_exposure": kind != "flat", "source": body.get("session")}).start()
-
     def _new_master_job(self, kind, source):
-        job = {"active": True, "kind": kind, "label": calib.KINDS[kind]["label"], "source": source,
+        job = {"active": True, "kind": kind, "label": calib.KINDS[kind]["label"], "source": source, "group": "",
                "phase": "startet", "done": 0, "total": 0, "error": None, "results": [], "started": time.time()}
         with self.lock:
             self.master_job = job
         return job
 
-    def _wait_for_master_job(self):
-        while self.master_job and self.master_job["active"]:
-            time.sleep(0.5)
-
-    def build_dark_masters(self, session=None, ids=None):
-        """Fehlende oder veraltete Master-Darks bauen (alle, nur einer Sitzung oder bestimmte Sätze)."""
-        todo = [s for s in darks.collection(ASTRO_DIR, self.library, only=session)
-                if darks.master_missing(s) and (ids is None or s["id"] in ids)]
-        if not todo or imaging.missing():
+    def build_masters(self, ids=None, names=None):
+        """Fehlende und überholte Masters im Hintergrund bauen: alle, bestimmte Sätze (ids) oder nur Sätze mit diesen
+        Dateien (names). → Anzahl"""
+        if imaging.missing():
             return 0
-
-        def run():
-            self._wait_for_master_job()
-            for s in todo:
-                job = self._new_master_job("dark", s["session"])
-                self._build_masters(job, darks.files(s), source=s["session"])
-        threading.Thread(target=run, daemon=True).start()
+        b = self._bestand()
+        todo = [s for k in saetze.KINDS for s in b.sets(k) if b.stale(s) and (ids is None or s["id"] in ids)
+                and (names is None or names & set(map(os.path.basename, saetze.files(s))))]
+        if todo:
+            job = self._new_master_job(todo[0]["kind"], todo[0]["session"])
+            threading.Thread(target=self._build_sets, args=([s["id"] for s in todo], job), daemon=True).start()
         return len(todo)
 
+    def _build_sets(self, ids, job):
+        """Masters dieser Sätze bauen, einer nach dem anderen, Fortschritt in job. Gibt es danach neue Dark-Flats oder
+        Bias, entstehen auch die Masters der Flats neu, zu denen sie passen."""
+        def report(s, phase, done, total):
+            job.update(kind=s["kind"], label=calib.KINDS[s["kind"]]["label"], phase=phase, done=done, total=total,
+                       group="%s, %d Bilder" % (saetze.label(s), s["n"]))
+        with self._master_lock:
+            with self.lock:
+                self.master_job = job                        # inzwischen lief vielleicht ein anderer Auftrag
+            try:
+                ids, had = list(ids), {s["id"] for s in self._bestand().sets("flat") if s["master"]}
+                while ids:
+                    b = self._bestand()                      # frisch: Ein anderer Auftrag kann ihn schon gebaut haben
+                    s = b.find(ids.pop(0))
+                    if s and b.stale(s):
+                        job["results"].append(b.master(s, report, self.log))
+                        if s["kind"] in ("bias", "darkflat"):
+                            b = self._bestand()
+                            ids += [f["id"] for f in b.sets("flat") if f["id"] in had and f["id"] not in ids
+                                    and b.stale(f)]
+                job["phase"] = "fertig"
+            except Exception as e:
+                job["error"], job["phase"] = str(e), "Fehler"
+                self.log("❌ Master-%s: %s" % (job["label"], e))
+            finally:
+                job["active"] = False
+        self.calib_changed()
+
+    def _build_for_live(self, _, s):
+        """Dem Live-Stack fehlt ein Master: bauen und darauf warten – neue Lights stellen sich so lange an."""
+        self.log("Live-Stack: Master-%s wird zuerst gebaut (%s)" % (calib.KINDS[s["kind"]]["label"], saetze.label(s)))
+        self._build_sets([s["id"]], self._new_master_job(s["kind"], s["session"]))
+        b = self._bestand()
+        s = b.find(s["id"])
+        return s["master"] if s and not b.stale(s) else None
+
     def master_from_series(self, s):
-        """Nach einer Dark-/Bias-Serie: warten, bis die RAWs geladen sind, dann den Master bauen."""
-        self._wait_for_master_job()
+        """Nach einer Serie von Kalibrierbildern: warten, bis die RAWs geladen sind, dann den Master bauen – aus dem
+        ganzen Satz, auch mit Bildern einer früheren Serie der Nacht."""
         job = self._new_master_job(s["type"], os.path.basename(s["session"]))
         job["phase"], job["total"] = "wartet auf Downloads", s["done"]
         idle_since, deadline = None, time.time() + 3 * 3600
@@ -2076,75 +2141,15 @@ class Studio:
             if idle_since and time.time() - idle_since > 20:
                 break                                    # nichts mehr unterwegs (z. B. Kamera nur auf JPEG)
             time.sleep(0.5)
-        exposure, files = s["exposure"] if s["bulb"] else None, sorted(s["files"])
-        if s["type"] == "dark":                          # der ganze Satz – auch Darks einer früheren Serie der Nacht
-            session = os.path.basename(s["session"])
-            files = [p for g in darks.collection(ASTRO_DIR, only=session) if set(darks.files(g)) & set(files)
-                     for p in darks.files(g)]
-            if not files:
-                job.update(active=False, phase="fertig")
-                self.log("Kein Master-Dark: die Kamera hat keine RAWs geliefert")
-                return
-        self._build_masters(job, files, exposure=exposure, by_exposure=False,
-                            source=os.path.basename(s["session"]))
-
-    def _build_masters(self, job, files, exposure=None, by_exposure=True, source=None):
-        """Masters bauen (im Hintergrund). Flats: liegen Dark-Flats in derselben Sitzung, aber noch kein Master
-        davon, entsteht der zuerst. Dark-Flats: danach die Master-Flats der Sitzung neu – jetzt mit Dark-Flat."""
-        try:
-            kind = job["kind"]
-            if kind == "flat" and source and not any(e["kind"] == "darkflat" and e["source"] == source
-                                                     for e in self.library.list()):
-                darkflats = calib.source_files(ASTRO_DIR, source, "darkflats")
-                if sum(imaging.kind_of(p) == "raw" for p in darkflats) >= calib.MIN_FRAMES:
-                    self._build_groups(job, "darkflat", darkflats, None, False, source)
-            self._build_groups(job, kind, files, exposure, by_exposure, source)
-            if kind == "darkflat" and source:
-                self._rebuild_flats(job, source)
-            job["phase"] = "fertig"
-        except Exception as e:
-            job["error"], job["phase"] = str(e), "Fehler"
-            self.log("❌ Master-%s: %s" % (job["label"], e))
-        finally:
-            job["active"] = False
-
-    def _build_groups(self, job, kind, files, exposure, by_exposure, source):
-        if kind == "dark":                               # Sätze: zusätzlich nach Temperatur getrennt
-            groups = [(g["iso"], exposure or g["exposure"], g["frames"]) for g in darks.group(files, source)]
-            mine = darks.collection(ASTRO_DIR, only=source) if source else []
-            mine = [g for g in mine if set(darks.files(g)) & set(files)]
-            stale = [e["id"] for e in self.library.list() if e["kind"] == "dark"
-                     and any(darks.master_of(e, g) for g in mine)]
-        else:
-            groups, stale = calib.group_frames(files, by_exposure), []
-        groups = [g for g in groups if len(g[2]) >= calib.MIN_FRAMES]
-        if not groups:
-            raise ValueError("Zu wenige RAW-Dateien (mindestens %d mit gleicher ISO%s) – Kamera auf RAW stellen?"
-                             % (calib.MIN_FRAMES, " und Zeit" if by_exposure else ""))
-
-        def progress(phase, done, total):
-            job.update(phase=phase, done=done, total=total)
-        for iso, group_exposure, frames in groups:
-            job["group"] = "%s · ISO %s, %d Bilder" % (calib.KINDS[kind]["label"], iso, len(frames))
-            first = os.path.basename(frames[0][0])
-            for e in self.library.list():                  # dieselben Bilder schon einmal → Master ersetzen
-                if source and e["kind"] == kind and e["source"] == source and e["first"] == first:
-                    self.library.delete(e["id"])
-                    self.log("Wird neu erstellt: %s" % e["name"])
-            entry = calib.build_master(self.library, kind, frames, progress, self.log,
-                                       group_exposure if kind == "dark" else exposure, source=source)
-            job["results"].append(entry)
-        for mid in stale:                                  # Masters aus einem Teil dieser Darks sind überholt
-            if self.library.get(mid) and mid not in [e["id"] for e in job["results"]]:
-                self.library.delete(mid)
-                self.log("Ersetzt: %s" % os.path.basename(mid))
-
-    def _rebuild_flats(self, job, session):
-        """Nach neuen Dark-Flats: Master-Flats dieser Sitzung neu erstellen – jetzt mit Dark-Flat statt Bias."""
-        files = calib.source_files(ASTRO_DIR, session, "flats")
-        if sum(imaging.kind_of(p) == "raw" for p in files) >= calib.MIN_FRAMES:
-            self.log("Master-Flat der Sitzung wird mit dem neuen Dark-Flat neu erstellt")
-            self._build_groups(job, "flat", files, None, False, session)
+        mine = [x for x in self._bestand().sets(s["type"]) if set(saetze.files(x)) & set(s["files"])]
+        ids = [x["id"] for x in mine if x["raw"] >= calib.MIN_FRAMES]
+        if ids:
+            return self._build_sets(ids, job)
+        problem = "zu wenige RAW-Bilder mit gleichen Aufnahmedaten (%d, nötig %d) – Kamera auf RAW stellen?" % (
+            max([x["raw"] for x in mine], default=0), calib.MIN_FRAMES)
+        job.update(active=False, phase="Fehler", error=problem)
+        self.log("Kein Master-%s: %s" % (s["label"], job["error"]))
+        self.calib_changed()
 
     # ---------- Download
     def download_worker(self):
@@ -2221,7 +2226,9 @@ class Studio:
         exposure = (frame and (frame["exposure"] or frame["planned"])) or meta["exposure"]
         with self.lock:
             last = self.last_light or {}
-            self.last_light = {"iso": iso, "exposure": exposure, "time": time.time(),
+            self.last_file = path
+            self.last_light = {"iso": iso, "exposure": exposure, "time": time.time(), "taken": meta["time"],
+                               "model": meta["model"],
                                "temp": meta["temp"] if meta["temp"] is not None else last.get("temp"),
                                "fnumber": meta["fnumber"], "focal": meta["focal"], "lens": meta["lens"]}
         live = self.live
@@ -2369,7 +2376,7 @@ class Studio:
                 "autodownload": self.autodownload, "downloading": dl, "photos": list(self.photos),
                 "series": series, "now": time.time(),
                 "live": self.live.status() if self.live else None,
-                "imaging": imaging.missing(), "library_seq": self.library.seq,
+                "imaging": imaging.missing(), "library_seq": self.library.seq, "api": API,
                 "master_job": dict(self.master_job) if self.master_job else None,
                 "last_light": self.last_light, "last_flat": self.last_flat,
                 "gallery_job": dict(self.gallery_job) if self.gallery_job else None,
@@ -2378,7 +2385,23 @@ class Studio:
             }
 
     def library_info(self):
-        return {"masters": self.library.list(), "sources": calib.sources(ASTRO_DIR), "dark_tol": self.library.dark_tol,
+        """Alle Sätze für Bibliothek und Live-Stack; match: was zum letzten Light passt (Dark-Flats: zu den letzten
+        Flats)."""
+        b, match, ll, lf = self._bestand(), [], self.last_light, self.last_flat
+        if ll:
+            want = saetze.need([dict(ll, time=ll["taken"])])
+            flats = b.flats(want, [self.last_file], live=True)
+            match += [o["set"]["id"] for o in flats if o["fits"]]
+            for c in (b.dark(want, live=True), b.bias(want, live=True)):
+                match += [c["set"]["id"]] if c["fits"] else []
+        if lf:
+            c = b.darkflat(dict(lf, kind="flat", model=ll and ll["model"], date=None, temp=None, lens=None))
+            match += [c["set"]["id"]] if c["set"] else []
+        for s in b.sets("flat"):
+            b.look(s)                                        # Lichtabfall für die Liste – gemessen wird nur einmal
+        return {"sets": [saetze.public(s, b) for k in saetze.KINDS for s in sorted(b.sets(k), key=lambda s: (
+                    s["iso"] or 0, s["exposure"] or 0, s["temp"] or 0, s["date"] or ""))],
+                "match": match, "sources": calib.sources(ASTRO_DIR), "dark_tol": self.library.dark_tol,
                 "folder": LIBRARY_DIR.replace(os.path.expanduser("~"), "~"), "missing": imaging.missing()}
 
 
@@ -2393,7 +2416,7 @@ class Handler(BaseHTTPRequestHandler):
                "/api/live/start": "act_live_start", "/api/live/stop": "act_live_stop",
                "/api/live/reset": "act_live_reset", "/api/live/view": "act_live_view",
                "/api/live/save": "act_live_save", "/api/live/folder": "act_live_folder",
-               "/api/live/analyze": "act_live_analyze",
+               "/api/live/analyze": "act_live_analyze", "/api/live/use": "act_live_use",
                "/api/gallery/open": "act_gallery_open", "/api/gallery/adopt": "act_gallery_adopt",
                "/api/gallery/cull": "act_gallery_cull", "/api/gallery/export": "act_gallery_export",
                "/api/gallery/script": "act_gallery_script", "/api/gallery/check": "act_gallery_check",
@@ -2402,9 +2425,8 @@ class Handler(BaseHTTPRequestHandler):
                "/api/gallery/stack": "act_gallery_stack", "/api/gallery/finish": "act_gallery_finish",
                "/api/rechner/config": "act_rechner_config", "/api/rechner/check": "act_rechner_check",
                "/api/connection": "act_connection",
-               "/api/darks/tol": "act_darks_tol", "/api/darks/build": "act_darks_build",
-               "/api/darks/remove": "act_darks_remove",
-               "/api/library/delete": "act_library_delete", "/api/library/build": "act_library_build"}
+               "/api/calib/tol": "act_calib_tol", "/api/calib/build": "act_calib_build",
+               "/api/calib/remove": "act_calib_remove"}
 
     def log_message(self, *a):
         pass
@@ -2434,9 +2456,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(st.library_info())
         elif u.path == "/api/gallery":
             self.send_json(st.gallery_info())
-        elif u.path == "/api/darks":
+        elif u.path == "/api/calib":
             try:
-                self.send_json(st.darks_info(parse_qs(u.query).get("root", [None])[0]))
+                self.send_json(st.calib_info(parse_qs(u.query).get("root", [None])[0]))
             except (ValueError, OSError, CameraError) as e:
                 self.send_json({"error": str(e)}, 404)
         elif u.path in ("/api/gallery/items", "/api/gallery/thumb", "/api/gallery/session", "/api/gallery/sky",
