@@ -2,3 +2,4 @@
 # auch mit dem System-Python ohne venv. Einrichten:  .venv/bin/pip install -r requirements.txt
 numpy>=1.24
 rawpy>=0.18        # LibRaw: liest die CR2 der 6D (und DNG des Simulators)
+Pillow>=9.1; sys_platform != "darwin"   # JPEGs und Vorschaubilder, auch im Simulator (auf dem Mac macht das sips)

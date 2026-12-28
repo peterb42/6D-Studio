@@ -14,3 +14,5 @@ __pycache__/
 *.fit
 *.dng
 *.DNG
+# Persönliche PixInsight-Lizenz und -Einstellungen – nie ins Repository
+.PixInsight/

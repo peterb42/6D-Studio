@@ -129,7 +129,46 @@ class TestVerwaltung(unittest.TestCase):
         with self.assertRaises(ValueError):
             gallery.items(self.a.out, "s:" + SESSION, "../../")
 
+    def platform(self, macos):
+        saved = gallery.MACOS
+        self.addCleanup(setattr, gallery, "MACOS", saved)
+        gallery.MACOS = macos
+
+    def test_programme_finden_und_oeffnen_linux(self):
+        self.platform(False)
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        path, cache = os.environ["PATH"], dict(gallery._tools_cache)
+        self.addCleanup(gallery._tools_cache.update, cache)
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        for name in ("siril", "siril-cli", "opt/bin/PixInsight.sh"):
+            p = os.path.join(root, name)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "w").close()
+            os.chmod(p, 0o755)
+        os.symlink(os.path.join(root, "opt/bin/PixInsight.sh"), os.path.join(root, "PixInsight"))
+        os.environ["PATH"] = root
+        found = gallery.find_tools(max_age=0)
+        self.assertEqual(found["siril"], os.path.join(root, "siril"))
+        self.assertEqual(gallery.siril_cli(found), os.path.join(root, "siril-cli"))
+        self.assertEqual(gallery.pixinsight_cli({"pixinsight": os.path.join(root, "PixInsight")}),   # Link aufgelöst:
+                         os.path.realpath(os.path.join(root, "opt/bin/PixInsight.sh")))        # WBPP.js liegt daneben
+        os.remove(os.path.join(root, "siril-cli"))
+        self.assertEqual(gallery.siril_cli(found), found["siril"])
+        calls = []
+        rels = [x["id"] for x in gallery.items(self.a.out, "s:" + SESSION, "lights")[:2]]
+        gallery.open_with(self.a.out, rels, "siril", found=found, run=calls.append)
+        self.assertEqual((calls[0][0], len(calls[0])), (found["siril"], 3))
+        gallery.open_with(self.a.out, rels, run=calls.append)
+        self.assertEqual([(c[0], len(c)) for c in calls[1:]], [("xdg-open", 2)] * 2)          # je Datei ein Aufruf
+        gallery.open_with(self.a.out, rels[:1], reveal=True, run=calls.append)
+        self.assertEqual(calls[3][0], "dbus-send")
+        self.assertTrue(calls[3][-2].startswith("array:string:file:///") and calls[3][-2].endswith(".CR2"))
+        with self.assertRaises(ValueError):
+            gallery.open_with(self.a.out, rels, "photoshop", found=found, run=calls.append)
+
     def test_programme_finden_und_oeffnen(self):
+        self.platform(True)
         apps = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, apps)
         for p in ("PixInsight/PixInsight.app", "Siril.app", "GraXpert-3.1.app", "Notizen.app"):
@@ -150,7 +189,42 @@ class TestVerwaltung(unittest.TestCase):
         open(os.path.join(apps, "Siril.app", "Contents", "MacOS", "siril-cli"), "w").close()
         self.assertTrue(gallery.siril_cli(found).endswith("Contents/MacOS/siril-cli"))
 
-    @unittest.skipUnless(sys.platform == "darwin", "Vorschau über sips (macOS)")
+    @unittest.skipUnless(HAS_NUMPY and imaging.Image, "braucht numpy und Pillow (venv)")
+    def test_vorschau_mit_pillow(self):
+        saved, imaging.MACOS = imaging.MACOS, False
+        self.addCleanup(setattr, imaging, "MACOS", saved)
+        np, Image = imaging.np, imaging.Image
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        src, dst = os.path.join(d, "b.jpg"), os.path.join(d, "v.jpg")
+
+        def preview(size=100):
+            self.assertTrue(imaging.write_preview(src, dst, size))
+            with Image.open(dst) as im:
+                return im.size, np.asarray(im).astype(int)
+        left_red = np.zeros((200, 400, 3), np.uint8)
+        left_red[:, :200, 0] = 255
+        exif = Image.Exif()
+        exif[0x0112] = 6                                                        # Hochformat: 90° im Uhrzeigersinn
+        Image.fromarray(left_red).save(src, exif=exif)
+        size, px = preview()
+        self.assertEqual(size, (50, 100))
+        self.assertGreater(px[10, 25, 0], 200)                                  # links → oben
+        self.assertLess(px[90, 25, 0], 50)
+        frame = imaging.load_jpeg(src)                                          # zum Stapeln: Sensorlage, 0…255
+        self.assertEqual(frame.data.shape, (200, 400, 3))
+        self.assertGreater(frame.data[100, 50, 0], 240)
+        src = os.path.join(d, "grau16.tif")
+        Image.fromarray(np.full((80, 120), 32768, np.uint16)).save(src)
+        self.assertAlmostEqual(preview()[1].mean(), 128, delta=2)               # nicht abgeschnitten
+        with open(src, "wb") as f:
+            f.write(b"kaputt")
+        os.remove(dst)
+        self.assertFalse(imaging.write_preview(src, dst, 100))
+        self.assertEqual(sorted(os.listdir(d)), ["b.jpg", "grau16.tif"])        # keine halbe Datei übrig
+
+    @unittest.skipUnless(sys.platform == "darwin" or (imaging.Image and imaging.rawpy),
+                         "braucht sips (macOS) oder Pillow und rawpy (venv)")
     def test_vorschaubild_aus_raw(self):
         rel = gallery.items(self.a.out, "s:" + SESSION, "darks")[0]["preview"]
         data, ctype = gallery.thumbnail(self.a.out, rel, 200)

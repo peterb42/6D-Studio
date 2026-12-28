@@ -25,6 +25,7 @@ Studio dagegen starten:  CAM_PORT=15741 STUDIO_PORT=8067 GPHOTO_PORT=15742 studi
 """
 import argparse
 import array
+import io
 import math
 import os
 import random
@@ -142,7 +143,15 @@ def render(w, h, region, stars, sigma_sensor, gain=1.0, bg=14):
 
 
 def to_jpeg(w, h, buf, quality=80):
-    """8-Bit-Graustufen → BMP → JPEG (über sips, das macOS mitbringt)."""
+    """8-Bit-Graustufen → JPEG: auf dem Mac über BMP und sips (gehört zu macOS), sonst mit Pillow."""
+    if sys.platform != "darwin":
+        try:
+            from PIL import Image
+        except ImportError:
+            raise RuntimeError("Pillow fehlt – einmalig: .venv/bin/pip install -r requirements.txt") from None
+        out = io.BytesIO()
+        Image.frombytes("L", (w, h), bytes(buf)).save(out, "JPEG", quality=quality)
+        return out.getvalue()
     rows = b"".join(bytes(buf[y * w:(y + 1) * w]) for y in range(h - 1, -1, -1))   # w ist durch 4 teilbar
     off = 14 + 40 + 1024
     bmp = (b"BM" + struct.pack("<IHHI", off + len(rows), 0, 0, off)

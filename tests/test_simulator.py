@@ -62,7 +62,7 @@ def recv_packet(s):
     return hdr + rest
 
 
-@unittest.skipUnless(sys.platform == "darwin", "braucht sips (macOS)")
+@unittest.skipUnless(sys.platform == "darwin" or studio.imaging.Image, "braucht sips (macOS) oder Pillow (venv)")
 class TestStudioMitSimulator(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

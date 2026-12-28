@@ -1,7 +1,9 @@
-#!/bin/zsh
+#!/usr/bin/env bash
 # Fernsteuerung der Canon EOS 6D mit gphoto2 – per WLAN (PTP/IP) oder USB.
 #
-# WLAN: Kamera und Mac im selben 2,4-GHz-Netz (z. B. iPhone-Hotspot mit
+# Läuft auf macOS (auch mit dessen bash 3.2) und Linux.
+#
+# WLAN: Kamera und Rechner im selben 2,4-GHz-Netz (z. B. iPhone-Hotspot mit
 #       „Maximale Kompatibilität“), an der Kamera Wi-Fi-Funktion →
 #       „Fernsteuerung (EOS Utility)“. Einmal einrichten:  6d-fernsteuerung wlan
 #       Danach laufen alle Befehle über WLAN, bis:          6d-fernsteuerung usb
@@ -10,7 +12,7 @@
 #       für gphoto2 an und trennt, sobald eine Session endet oder 30 s Ruhe ist.
 #       6D Studio hält EINE Verbindung offen; gphoto2 spricht mit 127.0.0.1.
 #       Bedienoberfläche im Browser:  6d-fernsteuerung studio
-# USB:  WLAN an der Kamera AUS, Kamera per Datenkabel am Mac:  6d-fernsteuerung usb
+# USB:  WLAN an der Kamera AUS, Kamera per Datenkabel am Rechner:  6d-fernsteuerung usb
 #       Das Studio geht auch am Kabel (umschalten in der Oberfläche oder mit
 #       usb / wlan). Läuft es, gehen auch die gphoto2-Befehle durch das Studio,
 #       sonst spricht gphoto2 direkt mit der Kamera am Kabel.
@@ -18,17 +20,18 @@
 # und dieses Skript lesen sie beide.
 
 set -u
-SELF="${0:t}"
-ROOT="${0:A:h:h}"                       # Projektordner (Symlinks aufgelöst)
+SELF="${0##*/}"
+ROOT="$(dirname "$(dirname "$(readlink -f "$0")")")"      # Projektordner (Symlinks aufgelöst)
+MACOS=""; [[ $(uname) == Darwin ]] && MACOS=1
 # Python der Projekt-venv (mit numpy/rawpy für den Live-Stack), sonst das System-Python (Rest läuft auch so)
 PY="$ROOT/.venv/bin/python"
-[[ -x $PY ]] || PY=/usr/bin/python3
+[[ -x "$PY" ]] || PY=/usr/bin/python3
 OUT="${OUT:-$HOME/Pictures/6D-Tethering}"
 NAME="%Y%m%d-%H%M%S-%n.%C"
 GPDIR="$HOME/.gphoto"
 IPFILE="$GPDIR/6d-wlan-ip"
 MODEFILE="$GPDIR/6d-verbindung"
-PROXY="$HOME/.local/bin/6d-studio"
+PROXY="$ROOT/studio/6d-studio.py"
 PROXY_LOG="$GPDIR/6d-proxy.log"
 PROXY_PORT=15740
 STUDIO_URL="http://127.0.0.1:8066"
@@ -36,18 +39,29 @@ GP_STUDIO=(gphoto2 --port "ptpip:127.0.0.1" --camera "PTP/IP Camera")
 
 # ---------- Verbindungsart ----------
 # Gemerkt in $MODEFILE; ohne Datei wie früher: WLAN, wenn eine Kamera-IP gemerkt ist.
-CAM_IP=""; [[ -s $IPFILE ]] && CAM_IP="$(<$IPFILE)"
-SAVED=""; [[ -s $MODEFILE ]] && SAVED="$(tr -d '[:space:]' < $MODEFILE)"
+CAM_IP=""; [[ -s $IPFILE ]] && CAM_IP="$(<"$IPFILE")"
+SAVED=""; [[ -s $MODEFILE ]] && SAVED="$(tr -d '[:space:]' < "$MODEFILE")"
 if [[ $SAVED == wlan || ( -z $SAVED && -n $CAM_IP ) ]]; then MODE="WLAN"; else MODE="USB"; fi
 GP=("${GP_STUDIO[@]}")
 
+open_it() {  # Adresse, Datei oder Ordner mit dem Standardprogramm öffnen
+  if [[ -n $MACOS ]]; then open "$1"
+  else xdg-open "$1" >/dev/null 2>&1 || echo "Bitte selbst öffnen: $1"
+  fi
+}
+
 free_camera() {
-  # Nur für gphoto2 direkt am Kabel: macOS-Dienst ptpcamerad blockiert sonst die Kamera.
-  # Übergeht er das normale Beenden, zwangsweise – nur die Prozesse von jetzt, er startet von selbst neu.
-  local pids=($(pgrep -U $UID -x 'ptpcamerad|PTPCamera'))
-  (( $#pids )) || return 0
-  kill $pids 2>/dev/null; sleep 0.5
-  kill -9 $pids 2>/dev/null && sleep 0.2
+  # Nur für gphoto2 direkt am Kabel – ein Dienst des Systems hält sonst die Kamera.
+  # Linux: GNOME hängt sie als Laufwerk ein (gvfs), wieder aushängen.
+  if [[ -z $MACOS ]]; then
+    command -v gio >/dev/null && gio mount -s gphoto2 >/dev/null 2>&1
+    return 0
+  fi
+  # macOS: ptpcamerad. Übergeht er das normale Beenden, zwangsweise – nur die Prozesse von jetzt, er startet neu.
+  local pids; pids=$(pgrep -U $UID -x 'ptpcamerad|PTPCamera')
+  [[ -n $pids ]] || return 0
+  # shellcheck disable=SC2086  # mehrere Prozessnummern
+  { kill $pids; sleep 0.5; kill -9 $pids && sleep 0.2; } 2>/dev/null
   return 0
 }
 
@@ -73,7 +87,7 @@ proxy_ready() {  # läuft der Vermittler und ist die Kamera aktuell angemeldet?
 start_proxy() {  # das Studio liest die Verbindungsart selbst ($MODEFILE, $IPFILE)
   [[ -n $(proxy_pid) ]] && return 0
   mkdir -p "$GPDIR"
-  nohup "$PY" -I -u "$PROXY" > "$PROXY_LOG" 2>&1 &
+  nohup "$PY" -I -u "$PROXY" > "$PROXY_LOG" 2>&1 < /dev/null &
   disown
   sleep 1
 }
@@ -107,14 +121,37 @@ ensure_camera() {  # vor jedem Befehl: WLAN – Studio starten und auf die Kamer
 # ---------- WLAN einrichten ----------
 mdns_run() {  # mdns_run <sekunden> <dns-sd-argumente…>
   local secs=$1; shift
-  local f; f=$(mktemp -t 6d-mdns)
+  local f; f=$(mktemp "${TMPDIR:-/tmp}/6d-mdns.XXXXXX")
   dns-sd "$@" >"$f" 2>&1 &
   local p=$!
   sleep "$secs"; kill $p 2>/dev/null; wait $p 2>/dev/null
   cat "$f"; rm -f "$f"
 }
 
+CANON_MAC='(2c:9e:fc|00:1e:8f|00:00:85|00:bb:c1|18:0c:ac|88:87:17|f4:81:39|74:bf:c0):'
+
 find_camera_ip() {  # Bonjour (_ptp._tcp), sonst Ping/ARP nach Canon-Geräten. Kein TCP-Test!
+  if [[ -n $MACOS ]]; then find_camera_ip_macos; else find_camera_ip_linux; fi
+}
+
+find_camera_ip_linux() {
+  local ip="" dev myip base
+  if command -v avahi-browse >/dev/null; then              # Paket avahi-utils; =;eth0;IPv4;Name;Typ;Domäne;Host;IP;…
+    ip=$(timeout 15 avahi-browse -rtp _ptp._tcp 2>/dev/null | awk -F';' '$1=="=" && $3=="IPv4"{print $8; exit}')
+  fi
+  if [[ -z $ip ]]; then
+    read -r dev myip < <(ip -4 route get 1.1.1.1 2>/dev/null |
+      awk '{for (i=1; i<NF; i++) {if ($i=="dev") d=$(i+1); if ($i=="src") s=$(i+1)}} d && s{print d, s; exit}')
+    if [[ -n ${myip:-} ]]; then
+      base=${myip%.*}
+      for i in {1..254}; do echo "$base.$i"; done | xargs -P 64 -I{} ping -c 1 -W 1 {} >/dev/null 2>&1
+      ip=$(ip -4 neigh show dev "$dev" | grep -i -E " lladdr $CANON_MAC" | awk '{print $1; exit}')
+    fi
+  fi
+  printf '%s\n' "$ip"
+}
+
+find_camera_ip_macos() {
   local name host ip
   for i in {1..5}; do
     name=$(mdns_run 3 -B _ptp._tcp local. |
@@ -130,10 +167,10 @@ find_camera_ip() {  # Bonjour (_ptp._tcp), sonst Ping/ARP nach Canon-Geräten. K
     dev=$(route -n get default 2>/dev/null | awk '/interface:/{print $2}'); [[ -z $dev ]] && dev=en0
     myip=$(ipconfig getifaddr "$dev" 2>/dev/null); base=${myip%.*}
     for i in {1..254}; do echo "$base.$i"; done | xargs -P 64 -I{} ping -c 1 -t 1 {} >/dev/null 2>&1
-    ip=$(arp -an -i "$dev" | grep -i -E ' at (2c:9e:fc|00:1e:8f|00:00:85|00:bb:c1|18:0c:ac|88:87:17|f4:81:39|74:bf:c0):' |
+    ip=$(arp -an -i "$dev" | grep -i -E " at $CANON_MAC" |
          sed -n 's/.*(\([0-9.]*\)).*/\1/p' | head -1)
   fi
-  print -r -- "${ip:-}"
+  printf '%s\n' "${ip:-}"
 }
 
 wlan_setup() {  # [ip]
@@ -164,8 +201,8 @@ Aufruf: $SELF <befehl> [argumente]      Verbindung: $MODE${CAM_IP:+ ($CAM_IP)}
   usb                Auf das USB-Kabel umschalten (ein laufendes Studio wechselt mit)
   status             Verbindungsart und Zustand anzeigen
   check              Kamera-Infos anzeigen
-  shoot              Ein Foto auslösen und auf den Mac laden
-  tether             Jedes an der Kamera ausgelöste Foto automatisch auf den Mac laden (Strg+C beendet)
+  shoot              Ein Foto auslösen und auf den Rechner laden
+  tether             Jedes an der Kamera ausgelöste Foto automatisch auf den Rechner laden (Strg+C beendet)
   liveview           Live-Bild in einem Fenster (Fenster schließen oder q beendet)
   preview            Ein einzelnes Live-View-Bild holen und öffnen
   settings           Aktuelle ISO, Blende, Zeit, Weißabgleich, Bildqualität, Akku anzeigen
@@ -177,14 +214,21 @@ Fotos landen in: $OUT  (änderbar mit OUT=/anderer/ordner $SELF …)
 EOF
 }
 
+need_gphoto2() {
+  command -v gphoto2 >/dev/null && return 0
+  echo "gphoto2 fehlt: $([[ -n $MACOS ]] && echo brew || echo sudo apt) install gphoto2  (das Studio im Browser geht auch ohne)"
+  exit 1
+}
+
 cmd="${1:-help}"
 (( $# )) && shift
+case "$cmd" in check|shoot|tether|liveview|preview|settings|options|set|shell) need_gphoto2 ;; esac
 
 case "$cmd" in
   studio)
     start_proxy
     for i in {1..20}; do curl -s -o /dev/null "$STUDIO_URL/api/state" && break; sleep 0.3; done
-    open "$STUDIO_URL"
+    open_it "$STUDIO_URL"
     if [[ $MODE == USB ]]; then
       echo "6D Studio: $STUDIO_URL  – am USB-Kabel (Wi-Fi an der Kamera aus); umschalten oben rechts oder: $SELF wlan"
     else
@@ -200,12 +244,14 @@ case "$cmd" in
     mkdir -p "$GPDIR"
     rm -f "$GPDIR/6d-sim-cmd"
     nohup "$PY" -I -u "$ROOT/sim/sim6d.py" --port 15741 --control "$GPDIR/6d-sim-cmd" "$@" \
-      > "$GPDIR/6d-sim.log" 2>&1 &!
+      > "$GPDIR/6d-sim.log" 2>&1 < /dev/null &
+    disown
     CAM_PORT=15741 GPHOTO_PORT=15742 STUDIO_PORT=8067 OUT="$HOME/Pictures/6D-Tethering/Simulator" \
       CAM_MODE_FILE="$GPDIR/6d-sim-verbindung" CAM_IP_FILE="$GPDIR/6d-sim-ip" \
-      nohup "$PY" -I -u "$ROOT/studio/6d-studio.py" 127.0.0.1 > "$GPDIR/6d-sim-studio.log" 2>&1 &!
+      nohup "$PY" -I -u "$ROOT/studio/6d-studio.py" 127.0.0.1 > "$GPDIR/6d-sim-studio.log" 2>&1 < /dev/null &
+    disown
     for i in {1..30}; do curl -s -o /dev/null http://127.0.0.1:8067/api/state && break; sleep 0.2; done
-    open http://127.0.0.1:8067
+    open_it http://127.0.0.1:8067
     echo "Simulator läuft – Studio: http://127.0.0.1:8067  (Protokolle: $GPDIR/6d-sim*.log, beenden: $SELF sim-stop)"
     ;;
   sim-cmd)
@@ -243,7 +289,7 @@ case "$cmd" in
     ;;
   shoot)
     mkdir -p "$OUT"; ensure_camera
-    cd "$OUT" && "${GP[@]}" --capture-image-and-download --filename "$NAME" && open "$OUT"
+    cd "$OUT" && "${GP[@]}" --capture-image-and-download --filename "$NAME" && open_it "$OUT"
     ;;
   tether)
     mkdir -p "$OUT"; ensure_camera
@@ -251,7 +297,7 @@ case "$cmd" in
     cd "$OUT" && "${GP[@]}" --capture-tethered --keep --filename "$NAME"
     ;;
   liveview)
-    command -v ffplay >/dev/null || { echo "ffplay fehlt: brew install ffmpeg"; exit 1; }
+    command -v ffplay >/dev/null || { echo "ffplay fehlt: $([[ -n $MACOS ]] && echo brew || echo sudo apt) install ffmpeg"; exit 1; }
     ensure_camera
     "${GP[@]}" --capture-movie --stdout 2>/dev/null | ffplay -loglevel error -window_title "EOS 6D Live View" -fflags nobuffer -
     ;;
@@ -259,7 +305,7 @@ case "$cmd" in
     mkdir -p "$OUT"; ensure_camera
     # gphoto2 speichert Vorschaubilder mit dem Präfix „thumb_“.
     cd "$OUT" && "${GP[@]}" --capture-preview --filename preview.jpg --force-overwrite >/dev/null &&
-      open "$OUT/thumb_preview.jpg"
+      open_it "$OUT/thumb_preview.jpg"
     ;;
   settings)
     ensure_camera

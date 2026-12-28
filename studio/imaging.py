@@ -2,6 +2,7 @@
 
 numpy und rawpy sind optional (venv: requirements.txt). Ohne sie läuft das Studio wie bisher, nur Live-Stack und
 Master-Erstellung sind aus. Metadaten (ISO, Zeit, Sensortemperatur) und FITS-Köpfe lesen geht auch ohne.
+JPEGs dekodieren und Vorschaubilder rechnen: auf dem Mac mit sips (gehört zu macOS), sonst mit Pillow.
 
 Konventionen:
   * RAW-Daten bleiben ungestreckt in ADU (Kamerawerte, inkl. Schwarzwert ~2047 bei der 6D). Das Bayer-Muster wird
@@ -10,9 +11,11 @@ Konventionen:
     FITS-Standard – so liest Siril). Beim Lesen zählt ROWORDER; PixInsight schreibt 'TOP-DOWN'.
   * XISF (PixInsight, WBPP-Masters) nur lesen: Vorschau und Aufnahmedaten in der Bildverwaltung.
 """
+import io
 import os
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import zlib
@@ -25,7 +28,12 @@ try:
     import rawpy
 except ImportError:
     rawpy = None
+try:
+    from PIL import Image, ImageOps
+except ImportError:                 # auf dem Mac nicht nötig
+    Image = ImageOps = None
 
+MACOS = sys.platform == "darwin"    # sips vorhanden
 RAW_EXT = (".cr2", ".cr3", ".dng", ".nef", ".arw", ".raf", ".orf", ".rw2")
 JPEG_EXT = (".jpg", ".jpeg")
 FITS_EXT = (".fit", ".fits", ".fts")
@@ -409,15 +417,74 @@ def read_bmp(path):
 
 
 def load_jpeg(path):
-    """JPEG über sips (macOS) dekodieren. Große Bilder 2×2 zusammenfassen – Arbeitsgröße wie beim RAW."""
-    with tempfile.TemporaryDirectory() as tmp:
-        bmp = os.path.join(tmp, "bild.bmp")
-        subprocess.run(["sips", "-s", "format", "bmp", path, "--out", bmp], check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        data = read_bmp(bmp).astype(np.float32)
+    """JPEG dekodieren (macOS: sips, sonst Pillow) – ohne Drehung nach EXIF, wie die Sensordaten beim RAW. Große
+    Bilder 2×2 zusammenfassen – Arbeitsgröße wie beim RAW."""
+    if MACOS:
+        with tempfile.TemporaryDirectory() as tmp:
+            bmp = os.path.join(tmp, "bild.bmp")
+            subprocess.run(["sips", "-s", "format", "bmp", path, "--out", bmp], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            data = read_bmp(bmp).astype(np.float32)
+    else:
+        with _pillow().open(path) as im:
+            data = np.asarray(im.convert("RGB")).astype(np.float32)
     if data.shape[1] > 3000:
         data = bin2(data)
     return Frame(path, data, False, 0.0, 255.0, (1.0, 1.0, 1.0), read_meta(path))
+
+
+def _pillow():
+    if Image is None:
+        raise ValueError("Pillow fehlt – einmalig: .venv/bin/pip install -r requirements.txt")
+    return Image
+
+
+def _open_raw(path):
+    """RAW → Pillow-Bild: das eingebettete JPEG der Kamera, ohne eines (DNG des Simulators) entwickelt LibRaw."""
+    if rawpy is None:
+        raise ValueError("rawpy fehlt – einmalig: .venv/bin/pip install -r requirements.txt")
+    with rawpy.imread(path) as raw:
+        try:
+            thumb = raw.extract_thumb()
+        except (rawpy.LibRawNoThumbnailError, rawpy.LibRawUnsupportedThumbnailError):
+            thumb = None
+        if thumb is None or thumb.format != rawpy.ThumbFormat.JPEG:
+            return Image.fromarray(raw.postprocess(half_size=True, use_camera_wb=True))      # dreht selbst
+        turn = {3: Image.Transpose.ROTATE_180, 5: Image.Transpose.ROTATE_90,
+                6: Image.Transpose.ROTATE_270}.get(raw.sizes.flip)
+        im = Image.open(io.BytesIO(thumb.data))
+        return im.transpose(turn) if turn is not None else im
+
+
+def write_preview(src, dst, size, quality=None):
+    """Verkleinertes JPEG (längste Seite <size>) von JPEG, PNG, TIFF oder RAW nach <dst>. → True, wenn es geklappt
+    hat; ein unlesbares Bild ist kein Fehler, es gibt nur keine Vorschau. Ohne quality: Vorgabe von sips, sonst 80."""
+    if MACOS:
+        options = ["-s", "formatOptions", str(quality)] if quality else []
+        r = subprocess.run(["sips", "-s", "format", "jpeg"] + options + ["-Z", str(size), src, "--out", dst],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        return r.returncode == 0 and os.path.isfile(dst)
+    _pillow()
+    unreadable = (OSError, ValueError, SyntaxError, Image.DecompressionBombError)
+    if rawpy is not None:
+        unreadable += (rawpy.LibRawError,)
+    part = "%s.%d.teil" % (dst, threading.get_ident())              # erst fertig an seinen Platz: der Browser fragt
+    try:                                                            # dieselbe Vorschau auch zweimal gleichzeitig an
+        raw = kind_of(src) == "raw"
+        with (_open_raw(src) if raw else Image.open(src)) as im:
+            im.thumbnail((size, size))
+            if not raw:                                             # RAW ist schon gedreht
+                im = ImageOps.exif_transpose(im)
+            if im.mode.startswith("I;16"):                          # 16 Bit grau: convert() würde abschneiden
+                im = Image.fromarray((np.asarray(im) >> 8).astype(np.uint8))
+            im.convert("RGB").save(part, "JPEG", quality=quality or 80)
+        os.replace(part, dst)
+        return True
+    except unreadable:
+        return False
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
 
 
 def load(path):

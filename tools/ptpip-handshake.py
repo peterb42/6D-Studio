@@ -52,7 +52,8 @@ def recv_packet(s, timeout):
 
 
 def ping(ip):
-    return subprocess.run(["ping", "-c", "1", "-t", "1", ip],
+    # höchstens 1 s warten: macOS -t, Linux -W (dort wäre -t die TTL)
+    return subprocess.run(["ping", "-c", "1", "-t" if sys.platform == "darwin" else "-W", "1", ip],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 
 

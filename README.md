@@ -1,6 +1,6 @@
 # 6D Studio
 
-Fernsteuerung für die **Canon EOS 6D** vom Mac aus – per **WLAN oder USB-Kabel**, ohne EOS Utility –, gebaut für
+Fernsteuerung für die **Canon EOS 6D** vom Mac oder Linux-PC aus – per **WLAN oder USB-Kabel**, ohne EOS Utility –, gebaut für
 Nachtaufnahmen des Sternenhimmels: vom Scharfstellen über Serien und Live-Stack bis zum fertig entwickelten Bild.
 
 **Alles Weitere steht im Handbuch: [docs/handbuch.md](docs/handbuch.md)** – Bedienung, Ablauf einer Nacht, Nachbearbeitung,
@@ -21,10 +21,18 @@ Einrichtung des zweiten Rechners, Formate, Protokoll der Kamera, Messwerte, offe
 
 ## Schnellstart
 
-Einmalig einrichten:
+Einmalig einrichten – auf dem Mac:
 
 ```bash
 /opt/homebrew/bin/python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+./install.sh
+```
+
+unter Linux (Ubuntu/Debian; mehr dazu: [Linux](docs/handbuch.md#linux)):
+
+```bash
+sudo apt install python3-venv gphoto2 avahi-utils ffmpeg     # gphoto2, avahi und ffmpeg nur für einzelne Befehle
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 ./install.sh
 ```
 

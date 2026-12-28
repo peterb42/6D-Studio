@@ -72,7 +72,10 @@
     {
       "label": "venv einrichten",
       "type": "shell",
-      "command": "/opt/homebrew/bin/python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt",
+      "command": "python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt",
+      "osx": {
+        "command": "/opt/homebrew/bin/python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt"
+      },
       "problemMatcher": []
     },
     {

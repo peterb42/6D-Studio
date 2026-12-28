@@ -1,4 +1,4 @@
-"""PTP über USB-Kabel für 6D Studio – Standardbibliothek plus libusb (Homebrew; kommt mit gphoto2 mit).
+"""PTP über USB-Kabel für 6D Studio – Standardbibliothek plus libusb (kommt mit gphoto2 mit).
 
 Das Studio spricht PTP/IP wie über WLAN. Mit Kabel sitzt eine Brücke dazwischen (Bridge): Für das Studio sieht sie
 aus wie Befehls- und Ereignis-Socket der Kamera (socketpair), sie nimmt PTP/IP-Pakete an, führt jede Transaktion
@@ -11,7 +11,7 @@ Ist ein Container ein Vielfaches der Paketgröße lang, folgt ein Paket der Län
 
 Canon meldet Ereignisse über GetEvent (0x9116) – der Interrupt-Endpunkt wird nicht gebraucht.
 Auf dem Mac hält der Systemdienst ptpcamerad (Digitale Bilder, Fotos) die Kamera; er wird dann beendet,
-notfalls zwangsweise (free_from_macos).
+notfalls zwangsweise (free_from_macos). Unter Linux hängt GNOME sie als Laufwerk ein; das wird gelöst (free_from_gvfs).
 """
 import ctypes
 import ctypes.util
@@ -32,10 +32,12 @@ READ_TIMEOUT = 30.0                  # s je Lesevorgang (der Wachhund des Studio
 # PTP/IP-Pakettypen (wie in 6d-studio.py)
 INIT_CMD_ACK, INIT_EVT_ACK = 2, 4
 OP_REQ, OP_RESP, EVENT, START_DATA, DATA, CANCEL, END_DATA = 6, 7, 8, 9, 10, 11, 12
+# libusb auf dem Mac; unter Linux findet sie find_library
 LIBUSB_PATHS = ("/opt/homebrew/lib/libusb-1.0.dylib", "/usr/local/lib/libusb-1.0.dylib",
                 "/opt/local/lib/libusb-1.0.dylib")
 ERROR_TIMEOUT, ERROR_BUSY, ERROR_ACCESS, ERROR_NO_DEVICE, ERROR_PIPE = -7, -6, -3, -4, -9
 MAC_SERVICES = "ptpcamerad|PTPCamera"  # macOS-Dienste, die jede angesteckte Kamera öffnen
+GVFS_WAIT = 5.0                      # s, die das Aushängen in der Dateiverwaltung (Linux) dauern darf
 SERVICE_GRACE = 1.0                  # s, die ein solcher Dienst zum Beenden hat – erst freundlich, dann zwangsweise
 CLAIM_WAIT = 2.0                     # s, in denen das Interface nach dem Beenden des Dienstes frei werden muss
 
@@ -108,7 +110,8 @@ def libusb():
                 except OSError:
                     continue
         if lib is None:
-            raise UsbMissing("libusb fehlt – einmalig: brew install libusb (kommt auch mit gphoto2)")
+            raise UsbMissing("libusb fehlt – einmalig: %s (kommt auch mit gphoto2)" % (
+                "brew install libusb" if sys.platform == "darwin" else "sudo apt install libusb-1.0-0"))
         P, PP = ctypes.POINTER, ctypes.POINTER(ctypes.POINTER(c_void_p))
         sig = {"libusb_init": (c_int, [P(c_void_p)]), "libusb_exit": (None, [c_void_p]),
                "libusb_get_device_list": (ctypes.c_ssize_t, [c_void_p, PP]),
@@ -183,11 +186,34 @@ def free_from_macos(log=None):
                    % ", ".join(str(p) for p in sorted(pids)))
 
 
+def _gio_mount(*args):
+    """→ Ausgabe von „gio mount …“; leer ohne gvfs oder wenn es nicht antwortet."""
+    try:
+        return subprocess.run(["gio", "mount"] + list(args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=GVFS_WAIT).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return b""
+
+
+def free_from_gvfs(log=None):
+    """Linux: GNOME hängt jede angesteckte Kamera als Laufwerk ein (gvfs, gphoto2://…) und hält sie damit fest –
+    wieder aushängen. → True, wenn eine eingehängt war und es jetzt nicht mehr ist (der Rückgabewert von gio sagt
+    das nicht: er ist auch 0, wenn es nichts auszuhängen gab)."""
+    if not sys.platform.startswith("linux") or b"gphoto2://" not in _gio_mount("-l"):
+        return False
+    _gio_mount("-s", "gphoto2")
+    if b"gphoto2://" in _gio_mount("-l"):
+        return False
+    if log:
+        log("Kamera in der Dateiverwaltung ausgehängt (gvfs) – sie hielt sie fest")
+    return True
+
+
 def _claim(lib, handle, interface, log=None):
-    """Interface belegen; hält ein macOS-Dienst die Kamera, ihn beenden und sofort zugreifen – er startet neu und
-    nähme sie sich sonst wieder. → libusb-Fehlercode (0: belegt)"""
+    """Interface belegen; hält ein Dienst des Systems die Kamera (macOS: ptpcamerad, Linux: gvfs), sie dort
+    freigeben und sofort zugreifen – er nähme sie sich sonst wieder. → libusb-Fehlercode (0: belegt)"""
     rc = lib.libusb_claim_interface(handle, interface)
-    if rc in (ERROR_ACCESS, ERROR_BUSY) and free_from_macos(log):
+    if rc in (ERROR_ACCESS, ERROR_BUSY) and (free_from_macos(log) or free_from_gvfs(log)):
         end = time.monotonic() + CLAIM_WAIT
         while True:
             rc = lib.libusb_claim_interface(handle, interface)

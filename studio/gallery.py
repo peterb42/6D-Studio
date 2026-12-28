@@ -23,9 +23,11 @@ import datetime
 import hashlib
 import json
 import os
+import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 
@@ -51,13 +53,17 @@ EXPORT_MARK = ".6d-studio-export"                          # nur Ordner mit dies
 WBPP_TYPE = re.compile(r"(?<![a-z0-9])(BIAS|DARK|DARKS|FLAT|FLATS|LIGHT|LIGHTS)(?![a-z0-9])", re.I)
 WBPP_FOLDERS = {"light": "Light", "dark": "Dark", "darkflat": "Dark", "flat": "Flat", "bias": "Bias"}
 
-# Programme zur Nachbearbeitung (macOS). kinds: womit das Programm umgehen kann.
+# Programme zur Nachbearbeitung. app: Name des Pakets auf dem Mac, linux: Namen der Programmdatei (ohne: gibt es dort
+# nicht oder nicht gesucht). kinds: womit das Programm umgehen kann.
 TOOLS = (
     {"id": "pixinsight", "name": "PixInsight", "app": r"^PixInsight\.app$",
+     "linux": ("PixInsight.sh", "PixInsight"),
      "kinds": {"raw", "fits", "xisf", "tiff", "jpeg", "png"}, "hint": "Profi-Werkzeug; Vorverarbeitung mit WBPP"},
-    {"id": "siril", "name": "Siril", "app": r"^Siril\.app$", "kinds": {"raw", "fits", "xisf", "tiff", "jpeg", "png"},
+    {"id": "siril", "name": "Siril", "app": r"^Siril\.app$",
+     "linux": ("siril",), "kinds": {"raw", "fits", "xisf", "tiff", "jpeg", "png"},
      "hint": "kostenlos: Kalibrieren, Stapeln, Hintergrund, Farbe, Strecken"},
     {"id": "graxpert", "name": "GraXpert", "app": r"^GraXpert.*\.app$",
+     "linux": ("graxpert", "GraXpert"),
      "kinds": {"fits", "xisf", "tiff", "png", "jpeg"}, "hint": "kostenlos: Gradienten entfernen, KI-Entrauschen "
                                                                 "(gestapelte Bilder)"},
     {"id": "sls", "name": "Starry Landscape Stacker", "app": r"^Starry Landscape Stacker.*\.app$",
@@ -72,12 +78,15 @@ TOOLS = (
      "kinds": {"raw", "tiff", "jpeg", "png"}, "hint": "Bildbearbeitung (RAW über Camera Raw)"},
     {"id": "lightroom", "name": "Lightroom Classic", "app": r"^Adobe Lightroom Classic\.app$",
      "kinds": {"raw", "jpeg", "tiff"}, "hint": "RAW-Entwicklung, Verwaltung"},
-    {"id": "darktable", "name": "darktable", "app": r"^darktable\.app$", "kinds": {"raw", "jpeg", "tiff"},
+    {"id": "darktable", "name": "darktable", "app": r"^darktable\.app$",
+     "linux": ("darktable",), "kinds": {"raw", "jpeg", "tiff"},
      "hint": "kostenlose RAW-Entwicklung"},
     {"id": "preview", "name": "Vorschau", "app": r"^Preview\.app$", "kinds": {"raw", "jpeg", "png", "tiff"},
      "hint": "schnell ansehen"},
 )
 APP_DIRS = ("/Applications", "~/Applications", "/System/Applications")
+LINUX_BIN = ("/opt/PixInsight/bin",)                           # zusätzlich zum PATH
+MACOS = sys.platform == "darwin"
 
 _meta_cache, _meta_lock = {}, threading.Lock()
 _tools_cache = {"t": 0.0, "found": {}}
@@ -293,7 +302,7 @@ def items(out, source, group):
 
 # ---------------------------------------------------------------- Vorschaubilder
 def thumbnail(out, rel, size=THUMB):
-    """→ (Bytes, Inhaltstyp). JPEG/PNG/RAW/TIFF über sips (macOS), FITS über numpy (gestreckt)."""
+    """→ (Bytes, Inhaltstyp). JPEG/PNG/RAW/TIFF über imaging.write_preview, FITS über numpy (gestreckt)."""
     path = safe_path(out, rel)
     if not os.path.isfile(path):
         raise ValueError("Datei nicht gefunden")
@@ -310,9 +319,7 @@ def thumbnail(out, rel, size=THUMB):
         with open(cached, "wb") as f:
             f.write(data)
         return data, "image/png"
-    r = subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "80", "-Z", str(size), path,
-                        "--out", cached], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
-    if r.returncode != 0 or not os.path.isfile(cached):
+    if not imaging.write_preview(path, cached, size, 80):
         raise ValueError("Keine Vorschau möglich")
     with open(cached, "rb") as f:
         return f.read(), "image/jpeg"
@@ -341,10 +348,17 @@ def _fits_preview(path, size):
 
 # ---------------------------------------------------------------- Programme
 def find_tools(dirs=APP_DIRS, max_age=60.0):
-    """Installierte Programme aus TOOLS → {id: Pfad zur .app}. Sucht zwei Ebenen tief (PixInsight liegt in
-    /Applications/PixInsight/PixInsight.app)."""
+    """Installierte Programme aus TOOLS → {id: Pfad zur .app}, unter Linux {id: Programmdatei}. Sucht auf dem Mac
+    zwei Ebenen tief (PixInsight liegt in /Applications/PixInsight/PixInsight.app), unter Linux im PATH."""
     if time.time() - _tools_cache["t"] < max_age and dirs == APP_DIRS:
         return dict(_tools_cache["found"])
+    if not MACOS and dirs == APP_DIRS:
+        search = os.pathsep.join((os.environ.get("PATH", os.defpath),) + LINUX_BIN)
+        found = {t["id"]: exe for t in TOOLS
+                 for exe in [next(filter(None, (shutil.which(n, path=search) for n in t.get("linux", ()))), None)]
+                 if exe}
+        _tools_cache.update(t=time.time(), found=dict(found))
+        return found
     apps = []
     for d in dirs:
         d = os.path.expanduser(d)
@@ -380,14 +394,22 @@ def open_with(out, rels, tool=None, reveal=False, found=None, run=subprocess.Pop
     paths = [safe_path(out, r) for r in rels]
     if not paths:
         raise ValueError("Nichts ausgewählt")
-    if reveal:
-        return run(["open", "-R", paths[0]])
     if tool:
         found = find_tools() if found is None else found
-        if tool not in found:
+        if tool not in found and not reveal:
             raise ValueError("Programm nicht installiert")
-        return run(["open", "-a", found[tool]] + paths)
-    return run(["open"] + paths)
+    if MACOS:
+        return run(["open", "-R", paths[0]] if reveal else
+                   ["open", "-a", found[tool]] + paths if tool else ["open"] + paths)
+    if reveal:                                       # Dateimanager öffnen und die Datei markieren (freedesktop.org)
+        return run(["dbus-send", "--session", "--type=method_call", "--dest=org.freedesktop.FileManager1",
+                    "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems",
+                    "array:string:" + pathlib.Path(paths[0]).as_uri().replace(",", "%2C"), "string:"])
+    if tool:
+        return run([found[tool]] + paths)
+    for p in paths[1:]:                              # xdg-open nimmt nur eine Datei
+        run(["xdg-open", p])
+    return run(["xdg-open", paths[0]])
 
 
 # ---------------------------------------------------------------- Einzelaufnahmen übernehmen, aussortieren
@@ -1036,9 +1058,11 @@ def find_model(dirs):
 
 
 def pixinsight_cli(found=None):
-    """Programmdatei von PixInsight (macOS: PixInsight.app/Contents/MacOS/PixInsight)."""
+    """Programmdatei von PixInsight (macOS: PixInsight.app/Contents/MacOS/PixInsight, Linux: PixInsight.sh)."""
     found = find_tools() if found is None else found
     app = found.get("pixinsight")
+    if app and os.path.isfile(app):                                  # Linux: find_tools liefert schon das Programm
+        return os.path.realpath(app)                                 # ein Link im PATH zeigt nach /opt/PixInsight
     exe = os.path.join(app, "Contents", "MacOS", "PixInsight") if app else None
     return exe if exe and os.path.isfile(exe) else None
 
@@ -1588,11 +1612,12 @@ def prepare_finish(out, rel):
 
 def siril_cli(found=None):
     """siril-cli im App-Paket (Siril 1.4: Contents/MacOS/siril-cli; ersatzweise siril mit -s – läuft dann ohne
-    Oberfläche, laut Handbuchseite)."""
+    Oberfläche, laut Handbuchseite), unter Linux neben siril."""
     found = find_tools() if found is None else found
     app = found.get("siril")
+    folder = os.path.dirname(app) if app and os.path.isfile(app) else os.path.join(app or "", "Contents", "MacOS")
     for name in ("siril-cli", "siril"):
-        cli = os.path.join(app, "Contents", "MacOS", name) if app else None
+        cli = os.path.join(folder, name) if app else None
         if cli and os.path.isfile(cli):
             return cli
     return None

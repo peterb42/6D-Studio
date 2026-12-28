@@ -283,7 +283,8 @@ def load_guid():
 
 
 def ping(ip):
-    return subprocess.run(["ping", "-c", "1", "-t", "1", ip],
+    # höchstens 1 s warten: macOS -t, Linux -W (dort wäre -t die TTL)
+    return subprocess.run(["ping", "-c", "1", "-t" if sys.platform == "darwin" else "-W", "1", ip],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 
 
@@ -475,6 +476,9 @@ class Studio:
                 time.sleep(2)
         self.log("USB: Kamera gefunden (%s)" % dev.where)
         self.bridge = ptpusb.Bridge(ptpusb.PtpUsb(dev, log=self.log), log=self.log)
+        with self.lock:                                  # das Öffnen dauert, wenn das System die Kamera erst freigibt:
+            self._login_socks = [self.bridge.cmd]        # inzwischen auf WLAN umgeschaltet? disconnect() gibt sie frei
+            self._mode_check("usb")
         cmd_ack, evt_ack = ptpusb.init_acks()
         self._start_session(self.bridge.cmd, self.bridge.evt, cmd_ack, evt_ack, "USB")
 
@@ -2203,8 +2207,10 @@ class Studio:
         self.log("✔︎ Gespeichert: %s (%.1f MB/s)" % (os.path.basename(path), len(data) / 1e6 / dt))
         self.after_download(path, frame)
         preview = os.path.join(PREVIEW_DIR, os.path.basename(path) + ".jpg")
-        subprocess.run(["sips", "-s", "format", "jpeg", "-Z", "1800", path, "--out", preview],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            imaging.write_preview(path, preview, 1800)
+        except (ValueError, subprocess.SubprocessError) as e:    # das Foto ist da – nur ohne Vorschau
+            self.log("Keine Vorschau von %s: %s" % (os.path.basename(path), e))
         with self.lock:
             self.photos.appendleft({"name": os.path.basename(path), "time": time.strftime("%H:%M:%S"),
                                     "size": len(data),
@@ -2544,6 +2550,8 @@ def main():
         guid = load_guid()
     except (OSError, SystemExit):
         guid = None                                  # nur das Kabel geht; WLAN meldet „zuerst koppeln“
+    if guid is None and _ARG == "127.0.0.1":
+        guid = b"\x11" * 16                          # Simulator auf diesem Rechner: braucht keine Kopplung
     name = socket.gethostname().split(".")[0]
     studio = Studio()
     Handler.studio = studio

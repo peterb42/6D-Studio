@@ -164,6 +164,34 @@ class TestMacDienst(unittest.TestCase):
         self.assertFalse(ptpusb.free_from_macos(self.logs.append))
         self.assertEqual((self.signals, self.logs), ([], []))                # nichts getan, nichts behauptet
 
+    def test_gvfs_gibt_die_kamera_frei(self):
+        """Linux: GNOME hat die Kamera eingehängt. Gemeldet wird nur, was wirklich ausgehängt wurde."""
+        ptpusb.sys.platform = "linux"
+        mounted, calls = [b"Mount(0): Canon Digital Camera -> gphoto2://Canon_Inc._Canon_Digital_Camera/"], []
+
+        def gio(*args):
+            calls.append(args)
+            if args[0] == "-s" and not stuck:
+                mounted.clear()
+            return b"".join(mounted)
+        real, ptpusb._gio_mount = ptpusb._gio_mount, gio
+        self.addCleanup(setattr, ptpusb, "_gio_mount", real)
+        stuck = True
+        self.assertFalse(ptpusb.free_from_gvfs(self.logs.append))             # bleibt eingehängt
+        self.assertEqual(self.logs, [])
+        stuck = False
+        codes = [ptpusb.ERROR_BUSY, 0]
+
+        class Lib:
+            def libusb_claim_interface(self, handle, interface):
+                return codes.pop(0)
+        self.assertEqual(ptpusb._claim(Lib(), None, 0, self.logs.append), 0)
+        self.assertEqual((codes, len(self.logs)), ([], 1))
+        calls.clear()
+        self.assertFalse(ptpusb.free_from_gvfs(self.logs.append))             # nichts eingehängt: nichts tun
+        self.assertEqual((calls, len(self.logs)), ([("-l",)], 1))
+        self.assertEqual(self.signals, [])                                    # und keinen Prozess beenden
+
     def test_belegen_sobald_frei(self):
         codes = [ptpusb.ERROR_ACCESS, ptpusb.ERROR_ACCESS, 0]                # das Interface braucht einen Moment
 
@@ -234,7 +262,7 @@ class TestMacDienst(unittest.TestCase):
         self.assertEqual(evt_ack, struct.pack("<II", 8, ptpusb.INIT_EVT_ACK))
 
 
-@unittest.skipUnless(sys.platform == "darwin", "braucht sips (macOS)")
+@unittest.skipUnless(sys.platform == "darwin" or studio.imaging.Image, "braucht sips (macOS) oder Pillow (venv)")
 class TestStudioUeberKabel(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -334,6 +362,26 @@ class TestStudioUeberKabel(unittest.TestCase):
         self.assertEqual(len(self.devices), n + 1)
         with open(studio.MODE_FILE) as f:
             self.assertEqual(f.read().strip(), "usb")
+
+    def test_7_umschalten_waehrend_des_oeffnens(self):
+        """Das System gibt die Kamera erst nach Sekunden frei – wer inzwischen WLAN wählt, bekommt nicht das Kabel."""
+        st = self.st
+        st.act_connection({"mode": "wlan", "ip": "127.0.0.1"})
+        self.assertTrue(wait_for(lambda: not st.connected, 10))
+        real = st.usb_open
+        self.addCleanup(setattr, st, "usb_open", real)
+
+        def slow(log=None):
+            dev = real(log=log)
+            st.act_connection({"mode": "wlan"})
+            return dev
+        st.usb_open = slow
+        n, start = len(self.devices), len(self.logs)
+        st.act_connection({"mode": "usb"})
+        self.assertTrue(wait_for(lambda: len(self.devices) > n and self.devices[-1].closed, 10))   # wieder freigegeben
+        self.assertTrue(wait_for(lambda: any("WLAN-Kopplung" in line for line in self.logs[start:]), 10))
+        self.assertFalse(any("✅" in line for line in self.logs[start:]), "\n".join(self.logs[start:]))
+        self.assertFalse(st.connected)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 # Entwicklung: Laufzeit-Pakete (Live-Stack) + Werkzeuge.
-# Einrichten:  /opt/homebrew/bin/python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+# Einrichten:  python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+#              (auf dem Mac das Python von Homebrew: /opt/homebrew/bin/python3)
 -r requirements.txt
 ruff

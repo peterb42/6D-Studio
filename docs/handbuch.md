@@ -74,6 +74,7 @@ Formate, Entwicklung und das Protokoll der Kamera.
   - [Was der Simulator nachbildet](#was-der-simulator-nachbildet)
 - **[15. Entwickeln](#15-entwickeln)**
   - [Installieren](#installieren)
+  - [Linux](#linux)
   - [Tests](#tests)
   - [Dateien des Projekts](#dateien-des-projekts)
 - **[16. Protokoll der EOS 6D](#16-protokoll-der-eos-6d)**
@@ -97,7 +98,7 @@ Formate, Entwicklung und das Protokoll der Kamera.
 
 ## 1. Überblick
 
-Fernsteuerung für die **Canon EOS 6D** vom Mac aus – per **WLAN oder USB-Kabel**, umschaltbar, ohne EOS Utility –,
+Fernsteuerung für die **Canon EOS 6D** vom Mac (oder [Linux-PC](#linux)) aus – per **WLAN oder USB-Kabel**, umschaltbar, ohne EOS Utility –,
 gebaut für Nachtaufnahmen des Sternenhimmels:
 
 - **Livebild** mit 5×/10×-Lupe der Kamera, Schärfe-Messung am Stern, Fokusantrieb
@@ -173,7 +174,7 @@ wurde:
 
 | Problem | Abhilfe |
 |---|---|
-| Kamera am Kabel nicht gefunden | Wi-Fi an der Kamera ausschalten – sonst meldet sich die 6D nicht am USB. Den macOS-Dienst `ptpcamerad` beendet das Studio selbst. `6d-fernsteuerung status` zeigt Verbindungsart, Studio und Anmeldung. |
+| Kamera am Kabel nicht gefunden | Wi-Fi an der Kamera ausschalten – sonst meldet sich die 6D nicht am USB. Den macOS-Dienst `ptpcamerad` beendet das Studio selbst, unter Linux hängt es die Kamera in der Dateiverwaltung aus. `6d-fernsteuerung status` zeigt Verbindungsart, Studio und Anmeldung. |
 | Kamera im WLAN nicht gefunden | Hotspot mit „Maximale Kompatibilität“ (die 6D kann nur 2,4 GHz)? An der Kamera die Fernsteuerung neu starten, dann `6d-fernsteuerung wlan`. EOS Utility und seinen Helfer in der Menüleiste beenden. |
 | Nach „Studio beenden“ keine Verbindung über WLAN | Normal: Die 6D beendet die Fernsteuerung beim Trennen. An der Kamera neu starten. |
 | Kamera löst nachts nicht aus | Objektivschalter auf MF – auf AF versucht die 6D bei jeder Auslösung scharfzustellen. |
@@ -692,7 +693,7 @@ Aufnahmedaten aus EXIF bzw. FITS-Kopf: Zeit, ISO, Belichtung, Sensortemperatur, 
 
 Vorschaubilder entstehen beim ersten Mal und liegen in `.vorschau/thumbs/`:
 - JPEG und PNG in etwa 0,1 s;
-- RAW ohne JPEG über sips (macOS) in etwa 0,7 s;
+- RAW ohne JPEG über sips (macOS; unter Linux rawpy und Pillow) in etwa 0,7 s;
 - FITS über numpy in etwa 0,3 s;
 - XISF (z. B. WBPP-Master) über einen eigenen Leser (`imaging.read_xisf`: unkomprimiert oder zlib, auch mit
   Byte-Shuffle) in etwa 0,2 s für ein ganzes 6D-Bild.
@@ -1439,6 +1440,28 @@ Läuft mit Python 3.9+. Fernsteuerung, Livebild, Bulb und Serien brauchen nur di
 `/usr/bin/python3`); Live-Stack, Bildanalyse, Bibliothek und Auslese brauchen zusätzlich numpy und rawpy
 (`requirements.txt`); die Bildverwaltung läuft ohne, nur Vorschaubilder von FITS brauchen numpy.
 
+### Linux
+
+Geprüft am 27.12.2026 mit Ubuntu 26.04 (GNOME, Python 3.14): alle Tests, Simulator und Studio über die
+Web-Schnittstelle (Livebild, Bulb, Download, Vorschau); die echte 6D am Kabel nur bis zur Anmeldung. Offen: WLAN mit der
+echten 6D, gphoto2-Befehle, PixInsight und Siril.
+
+```bash
+sudo apt install python3-venv gphoto2 avahi-utils ffmpeg
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+./install.sh
+```
+
+- **Programme:** Das Studio im Browser braucht davon nur Python. gphoto2 ist für `check`, `shoot`, `tether`, `settings` und
+  ähnliche Befehle, ffmpeg für `liveview`; avahi-utils findet die Kamera im WLAN schneller (sonst Ping und ARP).
+- **JPEGs und Vorschaubilder** rechnet Pillow statt sips (steht in `requirements.txt`).
+- **Kabel:** GNOME hängt eine angesteckte Kamera als Laufwerk ein und hält sie fest. Das Studio und `6d-fernsteuerung` hängen
+  sie aus (`gio mount -s gphoto2`); in der Dateiverwaltung ist sie danach erst nach einem Klick wieder da.
+- **Programme zur Nachbearbeitung** (PixInsight, Siril, GraXpert, darktable) findet das Studio im PATH, PixInsight auch in
+  `/opt/PixInsight/bin`. Als Flatpak oder AppImage installierte findet es nicht.
+- **Fotos** liegen auch hier in `~/Pictures/6D-Tethering`, selbst wenn der Bilderordner `~/Bilder` heißt – änderbar mit `OUT`.
+- Die Beschriftungen der Oberfläche sprechen weiter vom „Mac“ und vom „Finder“; gemeint sind Rechner und Dateiverwaltung.
+
 ### Tests
 
 Ohne Kamera, auch Studio ↔ Simulator:
@@ -1485,7 +1508,7 @@ Dazu `tests/test_auslese.py` (Wolken, Tau, Dach, Mond und Dämmerung an künstli
 | `studio/lichtabfall.py` | Gehört ein Flat zur Optik der Lights? Lichtabfall am Himmel und im Flat messen und vergleichen |
 | `studio/calib.py` | Masters: Bias, Darks, Flats, Dark-Flats aus RAWs mitteln (κσ-Clipping), als FITS ablegen und lesen |
 | `studio/imaging.py` | RAW (rawpy), JPEG, FITS, XISF (lesen), PNG; EXIF inkl. Sensortemperatur der 6D |
-| `bin/6d-fernsteuerung` | Kommandozeilen-Werkzeug (zsh) – startet/stoppt das Studio, gphoto2-Befehle |
+| `bin/6d-fernsteuerung` | Kommandozeilen-Werkzeug (bash, macOS und Linux) – startet/stoppt das Studio, gphoto2-Befehle |
 | `sim/sim6d.py` | **Simulierte 6D** – PTP/IP wie die echte Kamera, Sternenhimmel-Livebild, Bulb, Download, RAWs |
 | `tools/ptpip-handshake.py` | Anmeldung/Kopplung direkt an der Kamera testen (90 s Wartezeit) |
 | `tools/ptp-caps.py` | Unterstützte Befehle und Eigenschaften auslesen (über das laufende Studio) |
@@ -1714,6 +1737,10 @@ Geprüft am 22.11.2026 an der echten 6D (Firmware 1.1.9) mit `studio/ptpusb.py`:
 ## 18. Änderungen
 
 **27.12.2026**
+- **Linux:** Studio, Simulator, `6d-fernsteuerung` und `install.sh` laufen jetzt auch dort ([Linux](#linux)). Die beiden Skripte
+  sind bash statt zsh, Vorschaubilder rechnet Pillow statt sips, und die Kamera am Kabel wird aus der Dateiverwaltung gelöst.
+- **Behoben:** Wer während der Anmeldung am Kabel auf WLAN umschaltete, bekam trotzdem die Verbindung am Kabel. Und der
+  Simulator verlangte auf einem neuen Rechner erst eine Kopplung mit einer echten Kamera.
 - **Kalibrier-Bibliothek nur nach Daten:** Darks, Flats, Bias und Dark-Flats aller Sitzungen bilden eine Bibliothek. Was zu
   welchen Lights passt, entscheiden allein die Daten der Bilder; die eigene Sitzung hat keinen Vorrang mehr. Vorher galt das
   nur für Darks: Flats kamen aus der eigenen Sitzung, ohne Prüfung der Optik, und Sätze anderer Nächte zählten nur, wenn es
