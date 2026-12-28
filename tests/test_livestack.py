@@ -6,6 +6,7 @@ Ausführen:  .venv/bin/python -m unittest tests.test_livestack -v
 import datetime
 import importlib.util
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -338,6 +339,50 @@ class TestBibliothek(unittest.TestCase):
             self.lib.path("../../etc/passwd")
         self.lib.delete("bias/" + self.b_old)
         self.assertEqual(len(self.lib.list()), 5)
+
+    def test_angebote_vom_rechner(self):
+        """Masters, die nur auf dem Rechner liegen: angeboten wird nur, was deutlich besser passt als alles hier."""
+        there = calib.Library(tempfile.mkdtemp())
+        near = write_master(there, "dark", 3200, 30, 10.0, "2026-11-14T22:00:00")        # nur 2 Tage näher als d30_9
+        hot = write_master(there, "dark", 3200, 30, 25.0, "2026-11-12T22:00:00")
+        iso = write_master(there, "dark", 800, 30, 10.0, "2026-11-12T22:00:00")
+        bias = write_master(there, "bias", 800, 0.00025, 20.0, "2026-10-01T12:00:00")
+        write_master(there, "bias", 3200, 0.00025, 20.0, "2026-11-17T12:00:00")
+        shutil.copy(self.lib.path("darks/" + self.d30_9), there.folder("dark"))          # gibt es schon hier
+
+        def offers(iso=3200, exposure=30, temp=10.0, shape=(8, 12), optimize=False, remote=there.shared):
+            meta = {"iso": iso, "exposure": exposure, "temp": temp, "model": "Canon EOS 6D",
+                    "time": "2026-11-18 23:00:00"}
+            found, _ = saetze.Finder("/gibt/es/nicht", self.lib, remote=remote).offers(
+                (), meta, [], shape, optimize, calib.SHARED)
+            self.assertTrue(all(o["remote"] and o["id"].startswith("rechner:") for o in found))
+            return [(o["kind"], o["id"].split("/")[1], o["instead"]) for o in found]
+        self.assertEqual(offers(), [("bias", offers()[0][1], "20 × ISO 3200 vom 01.10.2026")])   # Bias 47 Tage näher
+        self.assertEqual(offers(iso=800), [("bias", bias, None), ("dark", iso, None)])            # hier gibt es keine
+        self.assertEqual(offers(iso=800, shape=(912, 1368)), [])                                  # andere Bildgröße
+        self.assertEqual([o[1] for o in offers(temp=24.0) if o[0] == "dark"], [hot])              # hier zu kalt
+        warmer = [o for o in offers(temp=24.0, optimize=True) if o[0] == "dark"]                  # 9 °C näher
+        self.assertEqual(warmer, [("dark", hot, "20 × ISO 3200 · 30 s · 15 °C vom 10.11.2026")])
+        self.assertEqual([o for o in offers(iso=800, exposure=0.5, optimize=True) if o[0] == "dark"], [])
+        self.assertEqual(offers(remote=lambda: []), [])
+        self.assertEqual(offers(remote=None), [])
+        self.assertNotIn(near, str(offers()))
+        b = saetze.Bestand("/gibt/es/nicht", self.lib)
+        self.assertEqual(sorted(s["id"] for s in b.remote("dark", there.shared())),
+                         sorted("rechner:darks/" + n for n in (near, hot, iso)))
+
+    def test_fassungen_desselben_satzes(self):
+        e = dict.fromkeys(("model", "iso", "exposure", "temp", "tmin", "tmax", "fnumber", "focal", "lens", "source"))
+        a = dict(e, id="darks/a.fits", kind="dark", first="D1.CR2", date="2026-11-12T22:00:00", n=20, size=1,
+                 created="2026-11-12T23:00:00")
+        b = dict(a, id="darks/b.fits", n=30, created="2026-11-13T23:00:00")               # mit mehr Bildern neu gebaut
+        fremd = dict(a, id="darks/c.fits", first=None)
+        self.assertEqual([saetze.covers(b, a), saetze.covers(a, b), saetze.covers(a, a)], [True, False, True])
+        self.assertFalse(saetze.covers(b, fremd))
+        neu = dict(a, created="2026-11-14T23:00:00")                                      # gleicher Name, neu gebaut
+        self.assertEqual([saetze.covers(a, neu), saetze.elsewhere([neu], [], [a])], [False, []])
+        self.assertEqual([s["n"] for s in saetze.elsewhere([a, b, fremd], [], [a])], [30, 20])
+        self.assertEqual([s["master"]["id"] for s in saetze.elsewhere([a, fremd], [], [b])], ["darks/c.fits"])
 
     def test_flat_nach_der_optik(self):
         w = write_master

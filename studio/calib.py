@@ -37,6 +37,8 @@ KINDS = {"bias": {"folder": "bias", "label": "Bias", "imagetyp": "Master Bias", 
          "darkflat": {"folder": "darkflats", "label": "Dark-Flat", "imagetyp": "Master Dark Flat",
                       "prefix": "MASTER-DARKFLAT", "source": "darkflats"}}
 KIND_ORDER = list(KINDS)
+SHARED = ("bias", "dark")    # Masters, die alle Studios über den Rechner teilen – Flats nicht: Sie gelten nur für eine
+                             # Optik und veralten, sobald der Staub wandert
 KAPPA = 3.0
 MIN_FRAMES = 3
 LIBRARY_FOLDER = "Bibliothek"
@@ -152,7 +154,8 @@ class Library:
                 "median": h.get("MEDIAN"), "noise": h.get("NOISE"), "hot": h.get("HOTPIX"),
                 "fnumber": h.get("FNUMBER") or None, "focal": h.get("FOCALLEN") or None, "lens": h.get("LENS") or None,
                 "level": h.get("FLATLVL"), "vignette": h.get("VIGNET"), "flatcal": h.get("FLATCAL"),
-                "source": h.get("SOURCE"), "first": h.get("FIRSTIMG"), "size": os.path.getsize(path)}
+                "source": h.get("SOURCE"), "first": h.get("FIRSTIMG"), "created": h.get("DATE"),
+                "size": os.path.getsize(path)}
 
     def path(self, mid):
         folder, _, name = str(mid).partition("/")
@@ -160,12 +163,38 @@ class Library:
             raise ValueError("Unbekannter Master: %s" % mid)
         return os.path.join(self.root, folder, name)
 
+    def shared_path(self, mid):
+        """Wie path(), aber nur Bias und Darks als FITS und nichts Verstecktes – für Namen, die über das Netz kommen."""
+        path, (folder, name) = self.path(mid), str(mid).split("/")
+        if (folder not in [KINDS[k]["folder"] for k in SHARED] or name.startswith(".") or "\\" in name or "\0" in name
+                or not name.lower().endswith(imaging.FITS_EXT)):
+            raise ValueError("Kein Master-Bias oder -Dark: %s" % mid)
+        return path
+
+    def shared(self):
+        """Die Masters, die sich Studios über den Rechner teilen."""
+        return [e for e in self.list() if e["kind"] in SHARED]
+
     def get(self, mid):
         return next((e for e in self.list() if e["id"] == mid), None)
 
     def delete(self, mid):
         os.remove(self.path(mid))
         self.changed()
+
+
+def check_master(path):
+    """Ist das ein vollständiges FITS-Bild? Sonst ValueError – bevor eine halbe Datei in die Bibliothek kommt."""
+    h, pos = imaging.read_fits_header(path)
+    try:
+        size = abs(h["BITPIX"]) // 8
+        for i in range(h["NAXIS"]):
+            size *= h["NAXIS%d" % (i + 1)]
+        ok = h["SIMPLE"] is True and h["NAXIS"] >= 2 and size > 0 and os.path.getsize(path) >= pos + size
+    except (KeyError, TypeError):
+        ok = False
+    if not ok:
+        raise ValueError("Kein vollständiges FITS-Bild")
 
 
 # ---------------------------------------------------------------- Quellen für Masters und Live-Stack

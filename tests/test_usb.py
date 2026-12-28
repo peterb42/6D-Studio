@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(ROOT, "studio"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 os.environ["OUT"] = tempfile.mkdtemp(prefix="6d-usb-test-")             # keine Testdateien in ~/Pictures
 os.environ["GPHOTO_DIR"] = tempfile.mkdtemp(prefix="6d-usb-gphoto-")    # nicht die echte Verbindungsart ändern
+os.environ["RECHNER_CONFIG"] = os.path.join(tempfile.mkdtemp(), "rechner.json")   # nicht der echte Rechner
 import fake_usb  # noqa: E402
 import ptpusb  # noqa: E402
 

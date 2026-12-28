@@ -5,8 +5,12 @@ Studio. Das Studio lädt die Rohbilder hoch (nur, was fehlt oder sich geändert 
 entwickeln“ dort und holt das Ergebnis zurück. Übertragung über HTTP mit Schlüssel – eine Verbindung, keine
 SSH-Schlüssel; abgebrochene Dateien werden beim nächsten Abgleich neu geschickt.
 
+Außerdem bewahrt der Rechner die gemeinsame Bibliothek auf: Master-Bias und -Darks, die jedes Studio dort ablegt und
+holt (library, put_master, get_master). Welcher Master zu welchen Lights passt, entscheidet auch dort saetze.py.
+
 Nur Standardbibliothek. Einstellungen in ~/.config/6d-studio/rechner.json (RECHNER_CONFIG): url, token, live.
 """
+import http.client
 import json
 import os
 import re
@@ -24,7 +28,11 @@ LIVE_HOURS = 12                      # vorab hochladen nur für Sitzungen, die i
 
 
 class RechnerError(Exception):
-    pass
+    """code: HTTP-Status der Antwort, None = keine Antwort."""
+
+    def __init__(self, text, code=None):
+        super().__init__(text)
+        self.code = code
 
 
 def config_path():
@@ -97,18 +105,32 @@ class Client:
         except urllib.error.HTTPError as e:
             with e:
                 try:
-                    msg = json.loads(e.read() or b"{}").get("error")
-                except ValueError:
+                    msg = self._answer(e).get("error")
+                except RechnerError:
                     msg = None
-            raise RechnerError(msg or "Rechner antwortet mit HTTP %d" % e.code) from None
-        except (urllib.error.URLError, OSError) as e:
+            raise RechnerError(msg or "Rechner antwortet mit HTTP %d" % e.code, e.code) from None
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             raise RechnerError("Rechner nicht erreichbar (%s)" % getattr(e, "reason", e)) from None
+
+    @staticmethod
+    def _answer(r):
+        """JSON-Antwort lesen. Auch wenn sie mittendrin stockt oder abbricht (WLAN, Mobilfunk) oder unter der Adresse
+        etwas anderes antwortet, ist das ein RechnerError – darauf sind alle Aufrufer vorbereitet."""
+        try:
+            got = json.loads(r.read() or b"{}")
+        except (OSError, http.client.HTTPException) as e:
+            raise RechnerError("Verbindung zum Rechner abgebrochen (%s)" % e) from None
+        except ValueError:
+            got = None
+        if not isinstance(got, dict):
+            raise RechnerError("Unter dieser Adresse antwortet kein 6D Rechner")
+        return got
 
     def _json(self, method, path, body=None, timeout=None):
         data = json.dumps(body).encode() if body is not None else None
         headers = {"Content-Type": "application/json"} if data is not None else {}
         with self._open(method, path, data, headers, timeout) as r:
-            return json.loads(r.read() or b"{}")
+            return self._answer(r)
 
     @staticmethod
     def _p(session, rel=None):
@@ -121,36 +143,77 @@ class Client:
     def files(self, session):
         return self._json("GET", self._p(session))["files"]
 
-    def put(self, session, rel, path, progress=None):
+    def _upload(self, url_path, path, progress=None):
         size = os.path.getsize(path)
         headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size),
                    "X-Mtime": "%.3f" % os.path.getmtime(path)}
         with open(path, "rb") as f:
-            with self._open("PUT", self._p(session, rel), _Reader(f, progress), headers, timeout=120) as r:
-                return json.loads(r.read())
+            with self._open("PUT", url_path, _Reader(f, progress), headers, timeout=120) as r:
+                return self._answer(r)
+
+    def _download(self, url_path, dest, progress=None, keep_time=False, check=None):
+        """→ dest; erst als .part, dann umbenannt (ein Abbruch hinterlässt nichts Halbes unter dem richtigen Namen).
+        check(Pfad) prüft die geladene Datei vorher und wirft ValueError, wenn sie nichts taugt."""
+        tmp = dest + ".part"
+        try:
+            with self._open("GET", url_path, timeout=120) as r, open(tmp, "wb") as f:
+                done, size = 0, int(r.headers.get("Content-Length") or 0)
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    done += len(chunk)
+                    if progress:
+                        progress(done, size)
+                mtime = r.headers.get("X-Mtime")
+            if size and done != size:                    # bricht die Verbindung ab, endet read() einfach
+                raise RechnerError("Übertragung abgebrochen: %d von %d Bytes" % (done, size))
+            if check:
+                check(tmp)
+            if keep_time and mtime:
+                os.utime(tmp, (float(mtime), float(mtime)))
+            os.replace(tmp, dest)
+        except (OSError, http.client.HTTPException) as e:
+            raise RechnerError("Übertragung abgebrochen: %s" % e) from None
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        return dest
+
+    def put(self, session, rel, path, progress=None):
+        return self._upload(self._p(session, rel), path, progress)
 
     def get(self, session, rel, dest, progress=None, keep_time=False):
-        """→ dest; erst als .part, dann umbenannt (ein Abbruch hinterlässt nichts Halbes unter dem richtigen Namen).
-        keep_time: Änderungszeit vom Rechner übernehmen – der Abgleich erkennt die Datei dann als dieselbe."""
-        tmp = dest + ".part"
-        with self._open("GET", self._p(session, rel), timeout=120) as r, open(tmp, "wb") as f:
-            done = 0
-            while True:
-                chunk = r.read(1 << 20)
-                if not chunk:
-                    break
-                f.write(chunk)
-                done += len(chunk)
-                if progress:
-                    progress(done, int(r.headers.get("Content-Length") or 0))
-            mtime = r.headers.get("X-Mtime")
-        if keep_time and mtime:
-            os.utime(tmp, (float(mtime), float(mtime)))
-        os.replace(tmp, dest)
-        return dest
+        """→ dest. keep_time: Änderungszeit vom Rechner übernehmen – der Abgleich erkennt die Datei dann wieder."""
+        return self._download(self._p(session, rel), dest, progress, keep_time)
 
     def delete(self, session, rel):
         return self._json("DELETE", self._p(session, rel))
+
+    # ---------- gemeinsame Bibliothek: Master-Bias und -Darks
+    def library(self, timeout=3):
+        """→ {"name": Rechner, "masters": [Eintrag wie in calib.Library, …]}"""
+        try:
+            return self._json("GET", "/api/library", timeout=timeout)
+        except RechnerError as e:
+            if e.code != 404:
+                raise
+            raise RechnerError("Der Dienst auf dem Rechner ist noch die vorige Fassung und kennt keine gemeinsamen "
+                               "Masters – dort aktualisieren (Handbuch, „Rechner aktualisieren“)", 404) from None
+
+    @staticmethod
+    def _m(mid):
+        return "/api/library/" + urllib.parse.quote(mid)
+
+    def put_master(self, mid, path, progress=None):
+        return self._upload(self._m(mid), path, progress)
+
+    def get_master(self, mid, dest, progress=None, check=None):
+        return self._download(self._m(mid), dest, progress, True, check)
+
+    def delete_master(self, mid):
+        return self._json("DELETE", self._m(mid))
 
     def start(self, kind, session, rel=None):
         return self._json("POST", "/api/jobs", {"kind": kind, "session": session, "rel": rel})["job"]

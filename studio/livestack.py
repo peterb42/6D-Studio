@@ -456,7 +456,9 @@ class LiveStack:
     und noch einmal, sobald ein Light eine andere ISO oder Zeit hat.
     Passende Flats werden angeboten („ask“, status()["offers"]), nicht von selbst genommen: Seit den Flats kann sich
     Staub bewegt haben oder die Kamera gedreht sein, das sieht man den Bildern nicht an. use() nimmt ein Angebot an und
-    stapelt alle bisherigen Lights damit neu – auch noch, wenn der Stapel schon beendet ist."""
+    stapelt alle bisherigen Lights damit neu – auch noch, wenn der Stapel schon beendet ist.
+    Ebenso angeboten werden Bias und Darks, die nur auf dem Rechner liegen und besser passen als die hier ("remote" im
+    Angebot): Das Studio holt sie und ruft dann use() auf."""
 
     OPTIONS = {"bias": "auto", "dark": "auto", "flat": "ask", "optimize": True, "hotpixels": True,
                "satellites": True, "stretch": 0.25, "black": -2.8, "flatten": True}
@@ -477,7 +479,7 @@ class LiveStack:
         self.active, self.done, self.running = True, False, False
         self.busy = None
         self.calib, self.calib_info = None, {}
-        self.offers, self.offer_text, self.looking = [], "", False
+        self.offers, self.offer_text, self.looking, self.look_again = [], "", False, False
         self.png, self.seq = None, 0
         self.saved = []
         self.analysis_lock = threading.Lock()
@@ -543,30 +545,35 @@ class LiveStack:
 
     def look(self):
         """Im Hintergrund nachsehen, welche Kalibrierbilder angeboten werden können: Flats, die zum Himmel der Lights
-        passen, und Darks, wenn es beim Start noch keine gab. Das Studio ruft das auch auf, wenn neue dazukommen."""
+        passen, Darks, wenn es beim Start noch keine gab, und bessere Bias und Darks vom Rechner. Das Studio ruft das
+        auch auf, wenn neue dazukommen."""
         with self.lock:
             kinds = [k for k, want in (("dark", "auto"), ("flat", "ask"))
                      if self.opts[k] == want and self.calib_info and not self.calib_info.get(k)]
-            if self.looking or not kinds or self.kind != "raw":
+            shared = [k for k in calib.SHARED if self.finder.remote and self.calib_info and self.opts[k] == "auto"]
+            if not kinds + shared or self.kind != "raw":
                 return
-            self.looking = True
+            if self.looking:                              # die laufende Suche kennt das Neue vielleicht noch nicht
+                self.look_again = True
+                return
+            self.looking, self.look_again = True, False
             now, meta, shape, optimize = self.round, dict(self.first_meta), self.raw_shape, self.opts["optimize"]
             lights = [p for p, _ in self.items[:self.next]]
 
         def work():
             found, text = [], ""
             try:
-                found, text = self.finder.offers(kinds, meta, self._like(meta, lights), shape, optimize)
+                found, text = self.finder.offers(kinds, meta, self._like(meta, lights), shape, optimize, shared)
             except Exception as e:
-                self.log("❌ Suche nach Flats: %r" % e)
+                self.log("❌ Suche nach Kalibrierbildern: %r" % e)
                 text = "Suche nach Flats fehlgeschlagen: %s" % e
             with self.lock:
-                self.looking, current = False, now == self.round
+                self.looking, current, again = False, now == self.round, self.look_again
                 if current:
                     self.offers = [o for o in found if self.opts[o["kind"]] in ("ask", "auto")
-                                   and not self.calib_info.get(o["kind"])]
+                                   and (o.get("remote") or not self.calib_info.get(o["kind"]))]
                     self.offer_text = text if "flat" in kinds else ""
-            if not current:                               # inzwischen neu begonnen: für die neuen Lights suchen
+            if again or not current:                      # inzwischen neu begonnen: für die neuen Lights suchen
                 self.look()
         threading.Thread(target=work, daemon=True).start()
 

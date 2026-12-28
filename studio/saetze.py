@@ -20,6 +20,8 @@ Was zusammenpasst, entscheiden allein die Daten der Bilder. In welcher Sitzung e
 Unter mehreren passenden gewinnt, in dieser Reihenfolge: Rohbilder vor reinen Masters, mindestens GOOD_N Bilder (ein
 Master aus wenigen bringt sein Rauschen in jedes Light), bei Darks die Temperatur (Unterschiede bis NEAR zählen
 nicht), dann der zeitlich nächste Satz – Hotpixel und Staub ändern sich mit der Zeit.
+Auch Masters, die nur auf dem Rechner liegen (gemeinsame Bibliothek), folgen diesen Regeln: Für den Live-Stack wird
+einer angeboten, wenn er deutlich besser passt als alles hier (Bestand.better).
 """
 import datetime
 import os
@@ -34,9 +36,11 @@ NEAR = 2.0                     # °C: so nah beieinander gelten zwei Sätze Dark
 COLD = 2.0                     # × dark_tol: so viel kälter dürfen Darks notfalls sein
 PAUSE = 1800.0                 # s: danach beginnt ein neuer Satz Flats – inzwischen kann die Optik gewechselt haben
 OLD_FLATS = 30                 # Tage Abstand zu den Lights: ab dann der Hinweis auf gewanderten Staub
+FRESHER = 30                   # Tage: so viel näher an den Lights muss ein sonst gleich guter Master des Rechners sein
 NEED_SAMPLE = 25               # so viele über die Serie verteilte Lights bestimmen den Bedarf
 OPTICS = ("fnumber", "focal", "lens")
 KINDS = ("dark", "flat", "bias", "darkflat")
+REMOTE = "rechner:"            # davor steht die Kennung eines Masters, der nur auf dem Rechner liegt
 NAMES = {"dark": "Darks", "flat": "Flats", "bias": "Bias", "darkflat": "Dark-Flats"}
 
 
@@ -164,10 +168,40 @@ def collection(astro_dir, library=None, kind="dark"):
         if home and not home["master"]:
             home["master"] = e
         elif not home:
-            sets.append(dict({k: e[k] for k in ("id", "kind", "model", "iso", "exposure", "temp", "tmin", "tmax")
-                              + OPTICS}, session=e["source"], n=e["n"] or 0, raw=0, frames=[], master=e,
-                             date=(e["date"] or "").replace("T", " ") or None))
+            sets.append(_only_master(e))
     return sets
+
+
+def _only_master(e):
+    """Satz, von dem es nur den Master gibt."""
+    return dict({k: e[k] for k in ("id", "kind", "model", "iso", "exposure", "temp", "tmin", "tmax") + OPTICS},
+                session=e["source"], n=e["n"] or 0, raw=0, frames=[], master=e,
+                date=(e["date"] or "").replace("T", " ") or None)
+
+
+# ---------------------------------------------------------------- Masters auf dem Rechner (gemeinsame Bibliothek)
+def same_origin(a, b):
+    """Zwei Masters aus demselben Satz – derselbe oder eine andere Fassung (mit mehr oder weniger Bildern gebaut)."""
+    return a["id"] == b["id"] or bool(a["first"] and a["date"]) and all(
+        a[k] == b[k] for k in ("kind", "model", "iso", "first", "date"))
+
+
+def covers(have, e):
+    """Macht der Master have den Master e überflüssig? Gleicher Satz, und have ist nicht älter gebaut."""
+    return same_origin(have, e) and (have["created"] or "") >= (e["created"] or "")
+
+
+def describe(e):
+    """„Darks: 30 × ISO 800 · 30 s · 20 °C vom 26.12.2026“ für einen Master."""
+    return "%s: %s" % (NAMES[e["kind"]], _count(_only_master(e)))
+
+
+def elsewhere(masters, sets, own):
+    """Masters des Rechners, die hier fehlen, als Sätze (Kennung mit REMOTE davor). own: Masters hier. Hat dieses Studio
+    genug Rohbilder des Satzes, baut es den Master selbst."""
+    return [dict(_only_master(e), id=REMOTE + e["id"], remote=True, size=e["size"]) for e in masters
+            if not any(m["id"] == e["id"] or covers(m, e) for m in own)
+            and not any(s["raw"] >= calib.MIN_FRAMES and master_of(e, s) for s in sets if s["kind"] == e["kind"])]
 
 
 # ---------------------------------------------------------------- Bedarf der Lights
@@ -224,10 +258,11 @@ class Bestand:
     eine Notlösung, "delta": °C, "rest": Lichtabfall, "nearest": nächster unpassender Satz, "text": ein Satz dazu,
     "optional": geht auch ohne}."""
 
-    def __init__(self, astro_dir, library=None, cache=None):
+    def __init__(self, astro_dir, library=None, cache=None, sets=None):
+        """sets: fertige Sätze je Typ statt derer in der Ablage."""
         self.astro_dir, self.library, self.cache = astro_dir, library, cache
         self.tol = library.dark_tol if library else calib.DARK_TOL
-        self._sets, self._looks, self._skies = {}, {}, {}
+        self._sets, self._looks, self._skies = dict(sets or {}), {}, {}
 
     def sets(self, kind):
         if kind not in self._sets:
@@ -323,6 +358,37 @@ class Bestand:
         text = ("Bias passen: %s." % _count(s) if s else "Keine Bias mit ISO %s." % (want["iso"] or "?"))
         return {"kind": "bias", "set": s, "fits": bool(s), "delta": None, "rest": None, "nearest": None, "text": text,
                 "optional": True}
+
+    def remote(self, kind, masters):
+        """Masters des Rechners, die hier fehlen, als Sätze."""
+        return elsewhere([e for e in masters if e["kind"] == kind], self.sets(kind),
+                         self.library.list() if self.library else [])
+
+    def better(self, kind, want, masters, shape=None, optimize=False):
+        """Ein Master-Bias oder -Dark des Rechners, der für den Live-Stack deutlich besser passt als alles hier →
+        Auswahl wie dark() und bias(), dazu "instead" (Satz hier, den er ablöst), oder None. Für kleine Unterschiede,
+        etwa ein paar Tage näher an den Lights, lohnt es nicht, alle Lights neu zu stapeln."""
+        there = self.remote(kind, masters)
+        if not there or (kind == "dark" and not needs_darks(want)):
+            return None
+
+        def ask(b):
+            return b.dark(want, True, optimize, shape) if kind == "dark" else b.bias(want, True, shape)
+        c, mine = ask(Bestand(self.astro_dir, self.library, self.cache, {kind: self.sets(kind) + there})), ask(self)
+        s, own = c["set"], mine["set"] if mine["fits"] else None
+        if not s or not s.get("remote") or not c["fits"]:
+            return None
+        if own:
+            gains = [own["n"] < GOOD_N <= s["n"], abs(_days(own, want["time"])) - abs(_days(s, want["time"])) > FRESHER]
+            if kind == "dark":
+                def off(d):
+                    return self.tol if d is None else abs(d)
+                gains += [_exposure_class(s["exposure"], want["exposure"], optimize)
+                          < _exposure_class(own["exposure"], want["exposure"], optimize),
+                          off(mine["delta"]) - off(c["delta"]) > NEAR]
+            if not any(gains):
+                return None
+        return dict(c, instead=own)
 
     def darkflat(self, flat, live=False, shape=None):
         """Dark-Flats zu einem Satz Flats (None: ohne Flats braucht es keine)."""
@@ -437,10 +503,11 @@ class Bestand:
 # ---------------------------------------------------------------- Masters für den Live-Stack
 class Finder:
     """Wählt für den Live-Stack und liefert Masters. build(bestand, satz) baut einen fehlenden – das Studio zeigt dabei
-    den Fortschritt."""
+    den Fortschritt. remote() liefert die Masters auf dem Rechner (leer, wenn er nicht antwortet); sie werden nur
+    angeboten, nie von selbst geholt."""
 
-    def __init__(self, astro_dir, library, cache=None, build=None, log=print):
-        self.astro_dir, self.library, self.cache = astro_dir, library, cache
+    def __init__(self, astro_dir, library, cache=None, build=None, log=print, remote=None):
+        self.astro_dir, self.library, self.cache, self.remote = astro_dir, library, cache, remote
         self.build = build or (lambda bestand, s: bestand.master(s, log=log))
 
     def bestand(self):
@@ -464,9 +531,10 @@ class Finder:
         s = b.find(sid)
         return (self._entry(b, s), "%s gewählt: %s." % (NAMES[s["kind"]], _count(s))) if s else (None, "")
 
-    def offers(self, kinds, meta, lights, shape=None, optimize=False):
+    def offers(self, kinds, meta, lights, shape=None, optimize=False, shared=()):
         """Angebote für die Oberfläche: Flats, die passen oder nicht prüfbar sind, die besten zuerst, und passende
-        Darks → (Sätze mit "fits", "rest" und "text", Text, falls kein Flat passt)."""
+        Darks → (Sätze mit "fits", "rest" und "text", Text, falls kein Flat passt). shared: Typen, für die auch die
+        Masters auf dem Rechner zählen – diese Angebote haben "remote" und muss das Studio erst holen."""
         b, want, found, text = self.bestand(), need([meta]), [], ""
         if "dark" in kinds:
             c = b.dark(want, True, optimize, shape)
@@ -478,6 +546,12 @@ class Finder:
             found += [dict(public(o["set"], b), fits=o["fits"], rest=o["rest"], text=b.flat_text(want, o, flats))
                       for o in good]
             text = "" if good else b.flat_text(want, None, flats)
+        masters = self.remote() if shared and self.remote else []
+        for kind in shared if masters else ():
+            c = b.better(kind, want, masters, shape, optimize)
+            if c:
+                found.append(dict(public(c["set"], b), fits=True, rest=None, text=c["text"],
+                                  instead=c["instead"] and _count(c["instead"])))
         return found, text
 
 

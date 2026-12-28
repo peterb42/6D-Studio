@@ -10,11 +10,13 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "studio"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 import fake_pixinsight  # noqa: E402
+import calib  # noqa: E402
 import gallery  # noqa: E402
 import imaging  # noqa: E402
 import rechner  # noqa: E402
@@ -33,6 +35,19 @@ def write(path, size, age=0.0):
     if age:
         t = time.time() - age
         os.utime(path, (t, t))
+    return path
+
+
+def master(path, w=6, h=4, **cards):
+    """Kleines FITS wie ein Master – ohne numpy, denn auf dem Rechner fehlt es vielleicht."""
+    head = {"SIMPLE": True, "BITPIX": -32, "NAXIS": 2, "NAXIS1": w, "NAXIS2": h, "ISOSPEED": 800, "EXPTIME": 30.0,
+            "CCD-TEMP": 20.0, "NCOMBINE": 30, "INSTRUME": "Canon EOS 6D", "DATE-OBS": "2026-12-26T21:00:00",
+            "FIRSTIMG": "D1.CR2", "SOURCE": "2026-12-26_M31", "DATE": "2026-12-26T23:00:00"}
+    head.update(cards)
+    text = "".join(imaging._card(k, v) for k, v in head.items()) + "END".ljust(80)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write((text + " " * (-len(text) % 2880)).encode("ascii") + os.urandom(4 * w * h))
     return path
 
 
@@ -153,6 +168,94 @@ class TestRechner(unittest.TestCase):
         os.utime(here, (time.time() + 60,) * 2)                                  # auf dem Mac neuer: hochladen
         st = rechner.sync(self.client, "Kamera_S", {"wbpp_3x2s.xisf": here}, keep_newer=True)
         self.assertEqual(st["uploaded"], 1)
+
+    def test_gemeinsame_bibliothek(self):
+        """Master-Bias und -Darks ablegen, auflisten, holen und löschen; alles andere lehnt der Dienst ab."""
+        self.assertEqual(self.client.library(), {"ok": True, "name": "test-pc", "masters": []})
+        self.assertEqual(self.client.status()["version"], 2)
+        name = "MASTER-DARK_ISO800_30s_-5C_n30_20261226-2100.fits"
+        src, seen = master(os.path.join(self.tmp, "hier", name)), []
+        os.utime(src, (time.time() - 900,) * 2)
+        self.client.put_master("darks/" + name, src, seen.append)
+        self.assertEqual(seen[-1], os.path.getsize(src))
+        e, = self.client.library()["masters"]
+        self.assertEqual((e["id"], e["kind"], e["iso"], e["exposure"], e["temp"], e["n"], e["first"], e["created"]),
+                         ("darks/" + name, "dark", 800, 30.0, 20.0, 30, "D1.CR2", "2026-12-26T23:00:00"))
+        dest = self.client.get_master("darks/" + name, os.path.join(self.tmp, "dort.fits"), check=calib.check_master)
+        with open(dest, "rb") as a, open(src, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        self.assertAlmostEqual(os.path.getmtime(dest), os.path.getmtime(src), places=2)
+        for bad in ("darks/../../token", "flats/a.fits", "darks/.a.fits", "darks/a.txt", "darks/a\\b.fits", "darks/",
+                    "../sitzungen/a.fits"):
+            with self.assertRaises(rechner.RechnerError, msg=bad):
+                self.client.put_master(bad, src)
+        half = write(os.path.join(self.tmp, "halb.fits"), 100)
+        with open(src, "rb") as f, open(half, "wb") as g:
+            g.write(f.read()[:-20])
+        for broken in (half, write(os.path.join(self.tmp, "k.fits"), 9000)):
+            with self.assertRaisesRegex(rechner.RechnerError, "FITS"):
+                self.client.put_master("darks/kaputt.fits", broken)
+        self.assertEqual(os.listdir(self.worker.library.folder("dark")), [name])      # auch keine Reste
+        self.assertEqual(sorted(os.listdir(self.worker.data)), ["bibliothek", "sitzungen"])
+        with self.assertRaisesRegex(rechner.RechnerError, "Schlüssel"):
+            rechner.Client(self.url, "falsch").library()
+        self.client.delete_master("darks/" + name)
+        self.assertEqual(self.client.library()["masters"], [])
+        with self.assertRaisesRegex(rechner.RechnerError, "Nicht vorhanden"):
+            self.client.delete_master("darks/" + name)
+
+    def test_alter_dienst_und_abbruch(self):
+        """Kennt der Dienst die Bibliothek noch nicht, sagt das Studio das. Nach einem Abbruch bleibt nichts Halbes."""
+        def old(handler, method):
+            handler._route()
+            handler._fail(404, "Unbekannt: %s %s" % (method, handler.path))
+
+        def torn(handler, method):
+            handler.send_response(200)
+            handler.send_header("Content-Length", "5000")
+            handler.end_headers()
+            handler.wfile.write(b"x" * 1000)
+            handler.close_connection = True
+        with mock.patch.object(dienst.Handler, "_handle", old):
+            with self.assertRaisesRegex(rechner.RechnerError, "vorige Fassung"):
+                self.client.library()
+        dest = os.path.join(self.tmp, "ab", "a.fits")
+        os.makedirs(os.path.dirname(dest))
+        with mock.patch.object(dienst.Handler, "_handle", torn):
+            with self.assertRaisesRegex(rechner.RechnerError, "abgebrochen"):
+                self.client.get_master("darks/a.fits", dest)
+        self.assertEqual(os.listdir(os.path.dirname(dest)), [])
+
+    def test_wackelige_verbindung(self):
+        """Halbe, fehlende und fremde Antworten sind immer ein RechnerError – und wait() übersteht sie."""
+        def answer(raw, stall=0.0):
+            def handle(handler, method):
+                handler.wfile.write(raw)
+                handler.wfile.flush()
+                time.sleep(stall)
+                handler.close_connection = True
+            return mock.patch.object(dienst.Handler, "_handle", handle)
+        half = b'HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n{"masters": ['
+        for raw, stall, text in ((half, 0, "abgebrochen"), (half, 1.0, "abgebrochen"), (b"", 1.0, "nicht erreichbar"),
+                                 (b"", 0, "nicht erreichbar"), (b"SSH-2.0-OpenSSH\r\n", 0, "nicht erreichbar"),
+                                 (b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n<html>", 0, "kein 6D Rechner"),
+                                 (b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]", 0, "kein 6D Rechner"),
+                                 (b"HTTP/1.1 502 Bad\r\nContent-Length: 6\r\n\r\n<html>", 0, "HTTP 502")):
+            with self.subTest(raw=raw, stall=stall), answer(raw, stall):
+                with self.assertRaisesRegex(rechner.RechnerError, text):
+                    self.client.library(timeout=0.3)
+        self.worker.jobs["7"] = {"active": False, "error": None}
+        whole, asked = dienst.Handler._handle, []
+
+        def shaky(handler, method):
+            asked.append(handler.path)
+            if len(asked) > 2:
+                return whole(handler, method)
+            handler.wfile.write(half)
+            handler.close_connection = True
+        with mock.patch.object(dienst.Handler, "_handle", shaky):
+            self.assertFalse(self.client.wait("7", lambda job: None, poll=0.01)["active"])
+        self.assertEqual(len(asked), 3)
 
     def test_vorab_hochladen_waehrend_der_serie(self):
         out = os.path.join(self.tmp, "fotos")

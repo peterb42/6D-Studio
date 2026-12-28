@@ -94,7 +94,7 @@ import saetze  # noqa: E402
 
 LIBRARY_DIR = os.path.join(ASTRO_DIR, calib.LIBRARY_FOLDER)
 DOWNLOAD_MODES = ("all", "raw", "jpeg", "none")    # was eine Serie auf den Mac lädt
-API = 3                                            # wie in 6d-studio.html: Die Seite lädt der Browser immer neu, das
+API = 4                                            # wie in 6d-studio.html: Die Seite lädt der Browser immer neu, das
                                                    # Studio läuft aber mit der alten Fassung weiter, bis es neu startet
 
 # ---------------------------------------------------------------- Protokoll-Konstanten
@@ -383,6 +383,12 @@ class Studio:
         self._sky_lock = threading.Lock()
         self._sky_cache = (None, None)          # (Pfad, Zeit), (Raster, Maßstab) des zuletzt angesehenen Stapels
         self.rechner_live = None            # {session, uploaded, total, time, error}
+        # Gemeinsame Bibliothek auf dem Rechner: zuletzt gelesene Liste, laufende Übertragung
+        self._shared_cache = {"t": 0.0, "url": None, "token": None, "name": None, "masters": [], "error": None}
+        self._shared_lock = threading.Lock()        # die Liste fragt immer nur einer ab
+        self._shared_busy = threading.Lock()        # eine Übertragung nach der anderen
+        self.shared_job = None              # {active, verb, name, index, count, done, total, error, use, started}
+        self.shared_seq = 0                 # zählt hoch, wenn sich die Liste ändert – die Oberfläche lädt dann neu
         # Verbindung: WLAN (PTP/IP) oder USB-Kabel (ptpusb.Bridge – sieht für den Rest aus wie PTP/IP)
         self.conn_mode, self.cam_ip = CAM_MODE, CAM_IP
         self.bridge = self._old_bridge = None
@@ -1324,6 +1330,8 @@ class Studio:
         if self.live_running():
             raise CameraError("Der Live-Stack läuft schon")
         session = session or astro.session_dir(ASTRO_DIR, body.get("target"), time.time())
+        if self.shared_job and not self.shared_job["active"]:
+            self.shared_job = None                            # ein Fehler beim Holen gehörte zum vorigen Stapel
         opts = {k: body.get(k) for k in livestack.LiveStack.OPTIONS}
         self.live = livestack.LiveStack(self._finder(), os.path.join(session, "livestack"), opts, self.log)
         words = {"auto": "automatisch", "none": "keins", "ask": "wird angeboten"}
@@ -1871,12 +1879,16 @@ class Studio:
             raise CameraError("Einstellungen nicht gespeichert: %s" % e) from None
         self.rechner_cfg = cfg
         self._rechner_known.clear()
+        self._shared_changed()
         info = self.rechner_info(fresh=True)
+        if self.live:
+            self.live.look()                         # vielleicht liegen dort passende Masters
         state = info["name"] if info["ok"] else info["error"]
         self.log("Rechner: %s" % ("aus" if not url else "%s – %s" % (url, state)))
         return {"rechner": info}
 
     def act_rechner_check(self, body):
+        self._shared_changed()
         return {"rechner": self.rechner_info(fresh=True)}
 
     def _rechner_progress(self, job, verb):
@@ -2005,13 +2017,175 @@ class Studio:
             self.rechner_live = state
         return state
 
+    # ---------- Gemeinsame Bibliothek: Master-Bias und -Darks auf dem Rechner, für alle Studios
+    def _shared_state(self, max_age=60.0):
+        """Liste der Masters auf dem Rechner, höchstens max_age Sekunden alt; wirft nie, Fehler stehen in "error".
+        Ein ausgeschalteter Rechner kostet so höchstens einmal je Minute die Wartezeit. Kam etwas dazu (ein anderes
+        Studio hat Masters abgelegt, der Rechner ist wieder da), sucht der Live-Stack neue Angebote."""
+        cfg = self.rechner_cfg
+        if not cfg["url"] or not cfg["token"]:
+            return {"name": None, "masters": [], "error": None}
+        with self._shared_lock:
+            c = self._shared_cache
+            if c["url"] == cfg["url"] and c["token"] == cfg["token"] and time.time() - c["t"] <= max_age:
+                return c
+            new = {"url": cfg["url"], "token": cfg["token"], "name": c["name"], "masters": [], "error": None}
+            try:
+                got = rechner.Client(cfg["url"], cfg["token"]).library(timeout=2.5)
+                new.update(name=got.get("name"), masters=got["masters"])
+            except (rechner.RechnerError, ValueError, KeyError) as e:
+                new["error"] = str(e)
+            self._shared_cache = dict(new, t=time.time())
+        if self.live and {e["id"] for e in new["masters"]} - {e["id"] for e in c["masters"]}:
+            self.live.look()
+        return new
+
+    def _shared_changed(self):
+        with self._shared_lock:
+            self._shared_cache = dict(self._shared_cache, t=0.0)
+        self.shared_seq += 1
+
+    def _simulated(self):
+        """Simulator-Ablage: Ihre Masters sind erfunden und gehören nicht in die gemeinsame Bibliothek."""
+        return self._root_label(OUT) == "Simulator"
+
+    def _only_here(self, masters):
+        """Master-Bias und -Darks, die auf dem Rechner noch fehlen (oder dort älter sind)."""
+        return [] if self._simulated() else [e for e in self.library.shared()
+                                             if not any(saetze.covers(r, e) for r in masters)]
+
+    def shared_info(self):
+        """Gemeinsame Bibliothek für die Oberfläche: was nur auf dem Rechner liegt (match: passt zum letzten Light) und
+        was es nur hier gibt."""
+        cfg, c = self.rechner_cfg, self._shared_state()
+        info = {"configured": bool(cfg["url"] and cfg["token"]), "ok": False, "error": c["error"], "name": c["name"],
+                "total": len(c["masters"]), "sets": [], "match": [], "only_here": [], "size": 0}
+        if not info["configured"] or c["error"]:
+            return info
+        b = self._bestand()
+        sets = {k: sorted(b.remote(k, c["masters"]), key=lambda s: (s["iso"] or 0, s["exposure"] or 0, s["temp"] or 0,
+                                                                    s["date"] or "")) for k in calib.SHARED}
+        if self.last_light:
+            there = saetze.Bestand(ASTRO_DIR, self.library, sets=sets)
+            want = saetze.need([dict(self.last_light, time=self.last_light["taken"])])
+            info["match"] = [x["set"]["id"] for x in (there.dark(want, live=True), there.bias(want, live=True))
+                             if x["fits"]]
+        mine = self._only_here(c["masters"])
+        info.update(ok=True, sets=[saetze.public(s, b) for k in calib.SHARED for s in sets[k]],
+                    only_here=[saetze.describe(e) for e in mine], size=sum(e["size"] for e in mine))
+        return info
+
+    def _shared_work(self, verb, todo, step, use=False):
+        """Übertragung im Hintergrund, eine nach der anderen: step(Client, Eintrag, Fortschritt) je Master.
+        Fortschritt in shared_job."""
+        client = self._rechner_client()
+        job = {"active": True, "verb": verb, "name": "", "index": 0, "count": len(todo), "done": 0,
+               "total": sum(e["size"] or 0 for e in todo), "error": None, "use": use, "started": time.time()}
+
+        def work():
+            with self._shared_busy:
+                self.shared_job = job
+                before = 0
+                try:
+                    client.library()                         # antwortet er nicht, gleich melden statt lange zu warten
+                    for i, e in enumerate(todo):
+                        job.update(index=i + 1, name=e["name"])
+                        step(client, e, lambda n, *_, b=before: job.update(done=b + n))
+                        before += e["size"] or 0
+                        job["done"] = before
+                except (rechner.RechnerError, CameraError, ValueError, OSError) as err:
+                    job["error"] = str(err)
+                    self.log("❌ Master %s: %s" % (verb, err))
+                finally:
+                    self._shared_changed()
+                    job["active"] = False
+        threading.Thread(target=work, daemon=True).start()
+
+    def act_shared_fetch(self, body):
+        """Masters vom Rechner in die Bibliothek kopieren (ids); mit use rechnet der Live-Stack gleich damit weiter."""
+        ids = [str(i).split(saetze.REMOTE, 1)[-1] for i in body.get("ids") or []]
+        c = self._shared_state(max_age=0)
+        if c["error"]:
+            raise CameraError(c["error"])
+        todo = [e for e in c["masters"] if e["id"] in ids and e["kind"] in calib.SHARED]
+        if not todo or len(todo) != len(set(ids)):
+            raise CameraError("Diesen Master gibt es auf dem Rechner nicht mehr")
+        live = self.live if body.get("use") else None
+        left = [e["id"] for e in todo]
+
+        def fetch(client, e, progress):
+            dest = self.library.shared_path(e["id"])
+            if not os.path.exists(dest):                      # nie einen Master hier überschreiben
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                client.get_master(e["id"], dest, progress, calib.check_master)
+                self.log("✔︎ Master vom Rechner geholt: %s" % e["name"])
+            left.remove(e["id"])
+            if not left:                                      # erst alle holen, dann nur einmal neu stapeln
+                self.calib_changed()
+                for x in todo if live and live is self.live else ():
+                    self.act_live_use({"kind": x["kind"], "choice": x["id"]})
+        self._shared_work("holen", todo, fetch, use=bool(live))
+        return {"count": len(todo)}
+
+    def act_shared_push(self, body):
+        """Alle Master-Bias und -Darks, die es nur hier gibt, auf den Rechner legen."""
+        if self._simulated():
+            raise CameraError("Masters des Simulators gehören nicht in die gemeinsame Bibliothek")
+        c = self._shared_state(max_age=0)
+        if c["error"]:
+            raise CameraError(c["error"])
+        todo = self._only_here(c["masters"])
+        if not todo:
+            raise CameraError("Alle Masters liegen schon auf dem Rechner")
+        self._shared_push(todo)
+        return {"count": len(todo)}
+
+    def _shared_push(self, entries):
+        """Masters ablegen. Ältere Fassungen desselben Satzes verschwinden dort, sobald die neue angekommen ist – wie
+        hier beim Bauen. Masters aus anderen Programmen (ohne Angabe zum ersten Bild) bleiben unberührt."""
+        def push(client, e, progress):
+            there = client.library()["masters"]
+            if any(saetze.covers(r, e) for r in there):       # inzwischen da, z. B. eben erst von dort geholt
+                return
+            client.put_master(e["id"], self.library.shared_path(e["id"]), progress)
+            self.log("✔︎ Master auf dem Rechner abgelegt: %s" % e["name"])
+            home = next((s for s in self._bestand().sets(e["kind"]) if s["raw"] and s["master"]
+                         and s["master"]["id"] == e["id"]), None)
+            for r in there:
+                if (r["id"] != e["id"] and r["kind"] == e["kind"] and r["first"] and r["created"]
+                        and r["created"] <= (e["created"] or "")
+                        and (saetze.same_origin(r, e) or home and saetze.master_of(r, home))):
+                    client.delete_master(r["id"])
+                    self.log("Ersetzt auf dem Rechner: %s" % r["name"])
+        self._shared_work("ablegen", entries, push)
+
+    def _share_new(self, before):
+        """Eben gebaute Masters gleich ablegen, damit jedes Studio sie hat. before: {(Kennung, gebaut am), …} vorher –
+        für Flats entsteht nebenbei auch der Master-Bias. Ist der Rechner nicht erreichbar, bleiben sie in der
+        Oberfläche als „nur hier“ stehen."""
+        new = [e for e in self.library.shared() if (e["id"], e["created"]) not in before]
+        cfg = self.rechner_cfg
+        if new and cfg["url"] and cfg["token"] and not self._simulated():
+            self._shared_push(new)
+
+    def act_shared_remove(self, body):
+        """Einen Master auf dem Rechner löschen – Kopien in den Studios bleiben."""
+        mid = str(body.get("id") or "").split(saetze.REMOTE, 1)[-1]
+        try:
+            self._rechner_client().delete_master(mid)
+        except rechner.RechnerError as e:
+            raise CameraError(str(e)) from None
+        self._shared_changed()
+        self.log("Master auf dem Rechner gelöscht: %s" % mid.split("/")[-1])
+
     # ---------- Kalibrierbilder und ihre Masters (saetze.py)
     def _bestand(self):
         return gallery.bestand(OUT, self.library)
 
     def _finder(self):
         """Wählt die Masters für den Live-Stack und baut fehlende – mit Fortschritt in master_job."""
-        return saetze.Finder(ASTRO_DIR, self.library, gallery.falloff_cache(OUT), self._build_for_live, self.log)
+        return saetze.Finder(ASTRO_DIR, self.library, gallery.falloff_cache(OUT), self._build_for_live, self.log,
+                             lambda: self._shared_state()["masters"])
 
     def calib_changed(self):
         """Neue oder entfernte Kalibrierbilder: Die Oberfläche lädt neu, der Live-Stack sucht neue Angebote."""
@@ -2103,6 +2277,7 @@ class Studio:
             job.update(kind=s["kind"], label=calib.KINDS[s["kind"]]["label"], phase=phase, done=done, total=total,
                        group="%s, %d Bilder" % (saetze.label(s), s["n"]))
         with self._master_lock:
+            before = {(e["id"], e["created"]) for e in self.library.shared()}
             with self.lock:
                 self.master_job = job                        # inzwischen lief vielleicht ein anderer Auftrag
             try:
@@ -2123,6 +2298,7 @@ class Studio:
             finally:
                 job["active"] = False
         self.calib_changed()
+        self._share_new(before)
 
     def _build_for_live(self, _, s):
         """Dem Live-Stack fehlt ein Master: bauen und darauf warten – neue Lights stellen sich so lange an."""
@@ -2387,6 +2563,7 @@ class Studio:
                 "last_light": self.last_light, "last_flat": self.last_flat,
                 "gallery_job": dict(self.gallery_job) if self.gallery_job else None,
                 "rechner_live": dict(self.rechner_live) if self.rechner_live else None,
+                "shared_seq": self.shared_seq, "shared_job": dict(self.shared_job) if self.shared_job else None,
                 "out": OUT, "log": list(self.logs)[-40:],
             }
 
@@ -2432,7 +2609,9 @@ class Handler(BaseHTTPRequestHandler):
                "/api/rechner/config": "act_rechner_config", "/api/rechner/check": "act_rechner_check",
                "/api/connection": "act_connection",
                "/api/calib/tol": "act_calib_tol", "/api/calib/build": "act_calib_build",
-               "/api/calib/remove": "act_calib_remove"}
+               "/api/calib/remove": "act_calib_remove",
+               "/api/shared/fetch": "act_shared_fetch", "/api/shared/push": "act_shared_push",
+               "/api/shared/remove": "act_shared_remove"}
 
     def log_message(self, *a):
         pass
@@ -2460,6 +2639,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(st.snapshot())
         elif u.path == "/api/library":
             self.send_json(st.library_info())
+        elif u.path == "/api/shared":
+            self.send_json(st.shared_info())
         elif u.path == "/api/gallery":
             self.send_json(st.gallery_info())
         elif u.path == "/api/calib":

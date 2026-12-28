@@ -1,6 +1,6 @@
 # 6D Studio – Handbuch
 
-Stand 22.12.2026. Alles über 6D Studio in einer Datei: Bedienung, Ablauf einer Nacht, Nachbearbeitung, der Rechner talos,
+Stand 28.12.2026. Alles über 6D Studio in einer Datei: Bedienung, Ablauf einer Nacht, Nachbearbeitung, der Rechner talos,
 Technik und Messwerte. Zum Nachschlagen einer Aufgabe reichen die Kapitel 2 bis 9; ab Kapitel 10 folgen Einrichtung,
 Formate, Entwicklung und das Protokoll der Kamera.
 
@@ -33,6 +33,7 @@ Formate, Entwicklung und das Protokoll der Kamera.
   - [Was zu welchen Lights passt](#was-zu-welchen-lights-passt)
   - [Optik am Lichtabfall erkennen](#optik-am-lichtabfall-erkennen)
   - [Karte und Verwaltung](#karte-und-verwaltung)
+  - [Gemeinsame Bibliothek auf dem Rechner](#gemeinsame-bibliothek-auf-dem-rechner)
 - **[7. Kalibrierbilder aufnehmen](#7-kalibrierbilder-aufnehmen)**
   - [Geführt aufnehmen](#geführt-aufnehmen)
   - [So entstehen die Masters](#so-entstehen-die-masters)
@@ -107,7 +108,8 @@ gebaut für Nachtaufnahmen des Sternenhimmels:
 - **Live-Stack** mit Ausrichtung auch bei Bildfelddrehung und **Bildanalyse** mit Empfehlungen; vorhandene Darks und Bias
   bindet er von selbst ein, passende Flats bietet er an
 - **Kalibrier-Bibliothek:** Darks, Flats, Bias und Dark-Flats aller Nächte, zugeordnet allein nach den Daten der Bilder –
-  beim Stapeln wie im Live-Stack; was fehlt, nimmt das Studio geführt auf
+  beim Stapeln wie im Live-Stack; was fehlt, nimmt das Studio geführt auf. Master-Bias und -Darks lassen sich
+  [über den zweiten Rechner teilen](#gemeinsame-bibliothek-auf-dem-rechner)
 - **Auslese:** findet Lights mit Wolken, Tau, Dach oder Baum, unscharfen Sternen und falschem Ausschnitt, zeigt sie wie
   Blink und sortiert sie aus
 - **Bildverwaltung** für Sitzungen, Einzelaufnahmen und Live-Stacks: ansehen, aussortieren, übernehmen, in installierten
@@ -124,7 +126,7 @@ gebaut für Nachtaufnahmen des Sternenhimmels:
 ```
 
 Der Mac ist die Station an der Kamera. Stapeln und Fertig-Entwickeln mit PixInsight kann der Rechner **talos**
-übernehmen: [Was wo läuft](#was-wo-läuft).
+übernehmen; er bewahrt auch die gemeinsamen Masters auf: [Was wo läuft](#was-wo-läuft).
 
 ## 2. Schnellstart
 
@@ -182,6 +184,8 @@ wurde:
 | Live-Stack nach einem Neustart weg | Die Lights liegen auf dem Mac: **Nachstacken**. |
 | „In allen Lights sind die Sterne Striche“ oder „ließen sich nicht aneinander ausrichten“ | Die Nachführung lief nicht mit (oder: unscharf, bewölkt). Retten lässt sich das nicht – Bilder ansehen mit [Lights auslesen](#lights-auslesen). Die Kalibrierbilder der Sitzung bleiben brauchbar, also nicht löschen. |
 | Entrauschen auf talos dauert 6 Minuten statt 19 s | Ein anderes Programm belegt den Grafikspeicher, z. B. der Sprachmodell-Server: [Die Grafikkarte](#die-grafikkarte). |
+| „Rechner nicht erreichbar“ in der Karte „Kalibrier-Bibliothek“ | talos ist aus, oder dieser Computer ist nicht im Heimnetz (Tailscale fehlt noch). Der Live-Stack läuft weiter, mit den Masters, die hier liegen. |
+| „Der Dienst auf dem Rechner ist noch die vorige Fassung“ | Auf talos die neue Fassung holen und den Dienst neu starten: [Rechner aktualisieren](#rechner-aktualisieren). |
 | `bind [::1]:5905: Address already in use` beim SSH-Tunnel | Der Tunnel läuft schon. `open vnc://localhost:5905` genügt: [Auf talos in PixInsight bearbeiten](#auf-talos-in-pixinsight-bearbeiten). |
 
 ## 3. Eine Nacht planen
@@ -383,6 +387,8 @@ Ergebnis. Um Darks und Bias braucht man sich nicht zu kümmern:
   Light), neue gehen im selben Stapel weiter. **Ohne Flats weiter** schließt das Angebot. Von selbst nimmt es Flats nicht:
   Ob seither Staub gewandert ist oder die Kamera gedreht wurde, sieht man den Bildern nicht an.
 - **Kommt etwas später dazu** – Darks oder Flats aus einer Serie oder von der Karte –, bietet der laufende Stapel es ebenso an.
+- **Liegen auf dem Rechner bessere Darks oder Bias** ([gemeinsame Bibliothek](#gemeinsame-bibliothek-auf-dem-rechner)), fragt
+  das Studio: **Holen und verwenden** kopiert sie her und stapelt neu, **Nicht holen** lässt alles, wie es ist.
 - **Auch nach dem Ende** lässt sich ein Angebot annehmen: Das Studio stapelt neu und speichert ein zweites Ergebnis.
 - **Fehlt ein Master**, baut das Studio ihn zuerst, etwa 0,6 s je Bild, solange warten die Lights (30 Flats mit 25 Dark-Flats:
   36 s auf dem M1).
@@ -599,6 +605,30 @@ Im Live-Stack aus je 5 dieser Lights schrumpfte der Randabfall mit den gewählte
 
 **Platz:** Die Rohbilder bleiben in ihrer Sitzung (~25 MB je Bild). Wer alte Sitzungen löscht, sollte die Ordner mit den
 Kalibrierbildern behalten: Ist nur noch der Master da, nutzen ihn Live-Stack und Siril, PixInsight nicht.
+
+### Gemeinsame Bibliothek auf dem Rechner
+
+Der [Rechner](#10-rechner-talos) bewahrt **Master-Bias und -Darks** für alle Computer auf, auf denen das Studio läuft. Nur die
+fertigen Masters, keine Rohbilder, und keine Flats: Die gelten nur für eine Optik und veralten, sobald der Staub wandert.
+
+- **Einrichten:** je Computer einmal Adresse und Schlüssel ([im Studio](#rechner-einrichten--im-studio)) – auch über **Rechner
+  einrichten …** in der Karte „Kalibrier-Bibliothek“.
+- **Ablegen:** Baut das Studio einen Master-Bias oder -Dark, legt es ihn gleich auf dem Rechner ab. Was es schon vorher gab
+  oder was ohne Verbindung entstand, legt **n Masters von hier ablegen …** nach. Eine neue Fassung desselben Satzes (mehr oder
+  weniger Bilder) ersetzt dort die alte.
+- **Angeboten bekommen:** Nach dem 1., 3. und 10. Light vergleicht der Live-Stack die Masters auf dem Rechner mit denen hier,
+  nach [denselben Regeln](#was-zu-welchen-lights-passt). Er fragt, wenn hier keiner passt oder der dort **deutlich** besser
+  ist: Belichtungszeit gleich statt nur ähnlich, mehr als 2 °C näher, ab 10 Bilder statt weniger, oder mehr als 30 Tage näher
+  an den Lights. Von selbst holt er nichts.
+- **Selbst holen:** Die Karte „Kalibrier-Bibliothek“ listet unter **Auf talos** (Name des Rechners), was hier noch fehlt;
+  ✓ passt zum letzten Light. **Holen** (oder **Alle n holen**) kopiert nur, danach stehen die Masters in der Auswahl des
+  Live-Stacks. **✕** löscht den Master auf dem Rechner, Kopien auf anderen Computern bleiben.
+- **Unterwegs:** Geholte Masters liegen in der Bibliothek hier und gelten für alle Sitzungen, auch ohne Verbindung. Talos ist
+  bisher nur im Heimnetz erreichbar ([Tailscale](#rechner-einrichten--linux-pc) fehlt noch) – vor einer Nacht draußen also zu
+  Hause holen. Ist er nicht erreichbar, stapelt das Studio mit dem, was hier liegt.
+- **Größe:** 80 MB je Master der 6D – im Heimnetz ein paar Sekunden, über Mobilfunk mit 20 Mbit/s etwa eine halbe Minute.
+- **PixInsight** nimmt auch diese Masters nicht; WBPP braucht weiter die Rohbilder.
+- Der Simulator legt nichts ab – seine Masters sind erfunden.
 
 ## 7. Kalibrierbilder aufnehmen
 
@@ -948,7 +978,9 @@ ssh -f -N -L 5905:localhost:5905 peter@192.168.0.144 && open vnc://localhost:590
 Der Mac bleibt die Station an der Kamera (Aufnahme, Live-Stack, Bildverwaltung). Die schwere Arbeit – WBPP und „Fertig
 entwickeln“ mit PixInsight – kann ein zweiter Rechner übernehmen: hier **talos**, ein Linux-PC mit RTX 4090 und 64 GB RAM im
 Heimnetz. Auf ihm läuft **6D Rechner** (`rechner/6d-rechner.py`), ein kleiner Dienst ohne Oberfläche, nur Python; das Studio
-schickt ihm die Rohbilder und holt die Ergebnisse zurück. Adresse im Heimnetz: `http://192.168.0.144:8090`.
+schickt ihm die Rohbilder und holt die Ergebnisse zurück. Außerdem bewahrt er die
+[gemeinsamen Masters](#gemeinsame-bibliothek-auf-dem-rechner) für die Live-Stacks aller Computer auf. Adresse im Heimnetz:
+`http://192.168.0.144:8090`.
 
 ```
  Mac: 6D Studio                     Heimnetz oder Tailscale        PC: 6D Rechner (Python, systemd)
@@ -957,6 +989,7 @@ schickt ihm die Rohbilder und holt die Ergebnisse zurück. Adresse im Heimnetz: 
  │ „Nachbearbeiten mit       │   Auftrag: WBPP / Fertig entw.    │   Rohbilder/  wbpp/  wbpp_*.xisf     │
  │  Rechner“                 │   Fortschritt jede Sekunde        │ PixInsight -n --automation-mode      │
  │ pixinsight/wbpp_*.xisf  ◀─┼── Ergebnis zurück                 │   (Linux: in xvfb-run)               │
+ │ Astro/Bibliothek/       ◀─┼─▶ Master-Bias und -Darks          │ <daten>/bibliothek/{bias,darks}/     │
  └───────────────────────────┘                                   └──────────────────────────────────────┘
 ```
 
@@ -966,6 +999,7 @@ schickt ihm die Rohbilder und holt die Ergebnisse zurück. Adresse im Heimnetz: 
 |---|---|---|
 | Kamera: Livebild, Scharfstellen, Bulb, Serien, Download (WLAN oder Kabel) | nur hier | – |
 | Live-Stack, Bildanalyse, Kalibrier-Bibliothek | nur hier | – |
+| [Gemeinsame Master-Bias und -Darks](#gemeinsame-bibliothek-auf-dem-rechner) | legt neue ab, holt passende | bewahrt sie für alle Studios auf |
 | Bildverwaltung: ansehen, Lights prüfen und auslesen, übernehmen, Export für WBPP | nur hier | – |
 | Bänder und Gradient entfernen | nur hier, etwa 20 s | – |
 | Vorab hochladen während der Serie | schickt alle 20 s | nimmt an |
@@ -1005,14 +1039,16 @@ Schlüssel und die Firewall ([Sicherheit](#sicherheit)).
 
 ### Rechner einrichten – im Studio
 
-**Bilder** → eine Sitzung → in der Zeile „Nachbearbeiten mit“ **+ Rechner**:
+Einmal auf jedem Computer mit dem Studio: **Bilder** → eine Sitzung → in der Zeile „Nachbearbeiten mit“ **+ Rechner**, oder
+**Rechner einrichten …** in der Karte „Kalibrier-Bibliothek“:
 - **Adresse:** im Heimnetz `http://192.168.0.144:8090` (talos), über Tailscale `http://100.x.y.z:8090`;
 - **Schlüssel:** Inhalt von `<daten>/token` auf dem PC (talos: `/boot/6d-rechner/token`);
 - **Neue Rohbilder schon während der Serie hochladen** – wahlweise.
 
 **Speichern und prüfen** zeigt, was der Rechner hat: PixInsight mit WBPP, Kerne, RAM, Grafikkarte, freien Platz.
 Danach gibt es **Rechner** als drittes Programm neben PixInsight und Siril; die Zeile zeigt den Zustand
-(„● pc-4090 · RTX 4090 · 1.2 TB frei · vorab oben: 34/36“). Die Einstellungen liegen in
+(„● pc-4090 · RTX 4090 · 1.2 TB frei · vorab oben: 34/36“). Die Karte „Kalibrier-Bibliothek“ listet die
+[gemeinsamen Masters](#gemeinsame-bibliothek-auf-dem-rechner). Die Einstellungen liegen in
 `~/.config/6d-studio/rechner.json` (nur für den Besitzer lesbar). Der Schlüssel geht nie an die Oberfläche zurück.
 
 ### Rechner einrichten – Linux-PC
@@ -1074,7 +1110,7 @@ So eingerichtet am 23.11.2026 auf „talos“ (Ubuntu 24.04.5, Ryzen 5 5600X, 64
 
 | Angabe | Umgebung | Vorgabe |
 |---|---|---|
-| `--daten` | `RECHNER_DATEN` | `~/6d-rechner` (Sitzungen, Schlüssel) |
+| `--daten` | `RECHNER_DATEN` | `~/6d-rechner` (Sitzungen, gemeinsame Masters, Schlüssel) |
 | `--port` | `RECHNER_PORT` | 8090 |
 | `--adresse` | `RECHNER_ADRESSE` | `auto`: die Tailscale-Adresse (wartet beim Hochfahren bis 60 s darauf), sonst 127.0.0.1 |
 | `--pixinsight` | `RECHNER_PIXINSIGHT` | Linux `/opt/PixInsight/bin/PixInsight.sh`, Mac aus `/Applications` |
@@ -1085,7 +1121,7 @@ Ein Mac (z. B. ein Mac mini mit PixInsight) geht genauso – dort ohne Xvfb.
 
 ### Rechner aktualisieren
 
-Nach Änderungen am Code – erst auf dem Mac committen und pushen, dann auf dem PC:
+Nach Änderungen am Code – erst committen und pushen, dann auf dem PC:
 ```
 cd ~/6D-Studio && git pull && systemctl --user restart 6d-rechner
 journalctl --user -u 6d-rechner -n 5 -o cat     # PixInsight, Grafikkarte, Datenordner, Modell
@@ -1095,6 +1131,7 @@ journalctl --user -u 6d-rechner -n 5 -o cat     # PixInsight, Grafikkarte, Daten
 - Ein neues MLDenoise-Modell braucht keinen Neustart: nach `<daten>/modelle/` kopieren (talos:
   `scp MLDenoise_v43.xmlm peter@192.168.0.144:/boot/6d-rechner/modelle/`); der Dienst nimmt bei jedem Auftrag das
   neueste. Auf dem Mac liegt es in `~/.config/6d-studio/modelle/`.
+- Meldet die Karte „Kalibrier-Bibliothek“, der Dienst sei noch die vorige Fassung, fehlt genau dieses Update.
 
 ### Datenmengen
 
@@ -1146,6 +1183,7 @@ WBPP rechnet mit dem Prozessor – dort hilft der PC mit RAM und schneller SSD. 
   legt `_(1)`-Kopien daneben).
 - Ganze Sitzungen löschen: `rm -r <daten>/sitzungen/<Ablage>_<Sitzung>` (talos: `/boot/6d-rechner/…`) oder
   `DELETE /api/sessions/<Sitzung>`.
+- Gemeinsame Masters (`<daten>/bibliothek/`, je 80 MB) bleiben, bis man sie im Studio mit ✕ oder von Hand löscht.
 
 ### Sicherheit
 
@@ -1153,7 +1191,8 @@ WBPP rechnet mit dem Prozessor – dort hilft der PC mit RAM und schneller SSD. 
   `RECHNER_ADRESSE=192.168.0.144`) lässt die Firewall nur das eigene Netz an Port 8090 (`ufw allow from
   192.168.0.0/24 …`). Den Port nicht im Router freigeben.
 - Jede Anfrage braucht den Schlüssel (`Authorization: Bearer …`, Vergleich in konstanter Zeit). Pfade bleiben im
-  Sitzungsordner (`..`, versteckte und leere Teile werden abgelehnt).
+  Sitzungsordner (`..`, versteckte und leere Teile werden abgelehnt). In die gemeinsame Bibliothek kommen nur vollständige
+  FITS-Bilder, nur nach `bias/` und `darks/`.
 - HTTP selbst ist unverschlüsselt – die Verschlüsselung macht Tailscale (WireGuard).
 
 ### Schnittstelle des Rechners
@@ -1165,6 +1204,8 @@ WBPP rechnet mit dem Prozessor – dort hilft der PC mit RAM und schneller SSD. 
 | `PUT /api/sessions/<S>/files/<Pfad>` | Datei hochladen (`X-Mtime` setzt die Änderungszeit) |
 | `GET /api/sessions/<S>/files/<Pfad>` | Datei laden (`X-Mtime`: ihre Änderungszeit) |
 | `DELETE /api/sessions/<S>/files/<Pfad>`, `DELETE /api/sessions/<S>` | Datei bzw. Sitzung löschen |
+| `GET /api/library` | gemeinsame Masters mit ISO, Zeit, Temperatur, Anzahl, Datum … (aus den FITS-Köpfen) |
+| `PUT`, `GET`, `DELETE /api/library/<bias oder darks>/<Name>.fits` | Master ablegen, holen, löschen |
 | `POST /api/jobs` `{"kind": "wbpp", "session": S}` | WBPP über `Rohbilder/` |
 | `POST /api/jobs` `{"kind": "finish", "session": S, "rel": Pfad}` | fertig entwickeln |
 | `GET /api/jobs/<id>` | Fortschritt: `steps`, `index`, `step`, `detail`, `warnings`, `result`, `error` |
@@ -1363,7 +1404,7 @@ Bibliothek hätte gespiegelt über den Lights gelegen (Hotpixel und Staub an der
 | `~/.gphoto/6d-verbindung`, `~/.gphoto/6d-wlan-ip` | Verbindungsart (`usb` oder `wlan`) und Kamera-IP – Studio und `6d-fernsteuerung` |
 | `~/.config/6d-studio/rechner.json` | Adresse und Schlüssel des Rechners, Vorab-Hochladen (nur für den Besitzer lesbar) |
 | `~/.config/6d-studio/modelle/` | MLDenoise-Modell (`*.xmlm`) für das Fertig-Entwickeln mit PixInsight auf dem Mac (`MODEL_DIR`) |
-| Rechner: `<daten>/` (talos: `/boot/6d-rechner/`, Vorgabe `~/6d-rechner/`) | 6D Rechner: `token` (Schlüssel), `sitzungen/<Ablage>_<Sitzung>/` wie `pixinsight/`, `modelle/` (MLDenoise) |
+| Rechner: `<daten>/` (talos: `/boot/6d-rechner/`, Vorgabe `~/6d-rechner/`) | 6D Rechner: `token` (Schlüssel), `sitzungen/<Ablage>_<Sitzung>/` wie `pixinsight/`, `bibliothek/{bias,darks}/` (gemeinsame Masters), `modelle/` (MLDenoise) |
 
 ## 14. Simulator
 
@@ -1480,13 +1521,16 @@ for f in tests/test_*.py; do .venv/bin/python -m unittest tests.$(basename $f .p
 - Master-Flat mit Dark-Flat: Normierung je Farbkanal, Staubring sichtbar, kein passender Flat bei anderer Blende.
 - Geführte Flats in Av → Rückmeldung 40 % → Dark-Flats mit von selbst gestellter ISO und Zeit → Master-Flat neu mit Dark-Flat
   → Live-Stack bietet ihn an, die Analyse meldet „Flat gleicht die Vignettierung aus“.
+- Angebote vom Rechner: nur, was hier fehlt oder dort deutlich besser passt.
 
 Die Regeln der Zuordnung stehen einzeln in `tests/test_saetze.py`: nur nach Daten und über Sitzungen hinweg, Notlösungen,
 Optik am Lichtabfall, gleiche Dateinamen aus zwei Sitzungen, überholte Masters. `tests/test_studio.py` prüft auch, ob
-Oberfläche und Server zusammenpassen.
+Oberfläche und Server zusammenpassen, und spielt die gemeinsame Bibliothek durch: anbieten, holen, ablegen, ersetzen,
+abbrechende Verbindung. Der Dienst läuft dabei im Test selbst – den echten Rechner erreicht kein Test.
 
 Dazu `tests/test_auslese.py` (Wolken, Tau, Dach, Mond und Dämmerung an künstlichen Messwerten; Übernehmen und Zurücklegen),
-`tests/test_himmel.py`, `tests/test_gallery.py`, `tests/test_rechner.py` und `tests/test_usb.py`.
+`tests/test_himmel.py`, `tests/test_gallery.py`, `tests/test_rechner.py` (Dienst und Übertragung) und
+`tests/test_usb.py`.
 
 ### Dateien des Projekts
 
@@ -1501,9 +1545,9 @@ Dazu `tests/test_auslese.py` (Wolken, Tau, Dach, Mond und Dämmerung an künstli
 | `studio/auslese.py` | Lights auslesen: Wolken, Sternlicht, Verdeckung, Schärfe und Form der Sterne messen und vergleichen |
 | `studio/himmel.py` | Bänder und Gradient entfernen: Himmel modellieren und abziehen, Nebel vorschlagen und schützen |
 | `studio/pixinsight/` | Skripte für PixInsight ohne Oberfläche: Ereignisskript für WBPP (Fortschritt), Fertig entwickeln |
-| `studio/rechner.py` | Anbindung an 6D Rechner: Einstellungen, Dateien abgleichen, Aufträge, Vorab-Hochladen |
+| `studio/rechner.py` | Anbindung an 6D Rechner: Einstellungen, Dateien abgleichen, Aufträge, Vorab-Hochladen, gemeinsame Masters |
 | `studio/ptpusb.py` | USB-Kabel: libusb über ctypes, PTP-Container auf den Bulk-Endpunkten, Brücke zu PTP/IP |
-| `rechner/6d-rechner.py`, `rechner/6d-rechner.service` | 6D Rechner: Dienst für PixInsight auf einem zweiten Rechner, systemd-Datei |
+| `rechner/6d-rechner.py`, `rechner/6d-rechner.service` | 6D Rechner: Dienst für PixInsight und die gemeinsamen Masters auf einem zweiten Rechner, systemd-Datei |
 | `studio/saetze.py` | Kalibriersätze: aus Rohbildern und Masters bilden, Bedarf der Lights, Auswahl allein nach den Daten – für Stapeln, Verwaltung und Live-Stack |
 | `studio/lichtabfall.py` | Gehört ein Flat zur Optik der Lights? Lichtabfall am Himmel und im Flat messen und vergleichen |
 | `studio/calib.py` | Masters: Bias, Darks, Flats, Dark-Flats aus RAWs mitteln (κσ-Clipping), als FITS ablegen und lesen |
@@ -1719,6 +1763,9 @@ Geprüft am 22.11.2026 an der echten 6D (Firmware 1.1.9) mit `studio/ptpusb.py`:
 - **Geprüft auf dem Mac (M1):** Dienst lokal mit dem echten PixInsight 1.9.6, Studio über die Oberfläche (Chrome ohne
   Fenster): einrichten, hochladen, WBPP, Ergebnis zurück; zweiter Lauf ohne neues Hochladen, nicht passende Bias auf
   dem Rechner gelöscht. Tests: `tests/test_rechner.py`, `tests/test_simulator.py` 9f.
+- **Gemeinsame Bibliothek:** geprüft am 28.12.2026 unter Linux mit dem Dienst und zwei Studios als eigenen Prozessen auf einem
+  Rechner, Masters vom Sensor-Simulator (5 MB), Oberfläche in Firefox ohne Fenster; dazu ausgeschalteter Rechner und
+  abbrechende Verbindung. Noch nicht geprüft: auf talos selbst, über das Heimnetz und mit Masters der echten 6D.
 - **Absturz von PixInsight:** Ein Lauf von WBPP stürzte auf dem Mac mitten in der lokalen Normalisierung ab
   (SIGABRT in `LocalNormalizationThread`, Modul ImageCalibration – ein Fehler in PixInsight); in `wbpp/master/`
   lagen da noch die Masters des Laufs davor. Derselbe Lauf mit geleertem `wbpp/` ging durch. Das Studio und der
@@ -1735,6 +1782,15 @@ Geprüft am 22.11.2026 an der echten 6D (Firmware 1.1.9) mit `studio/ptpusb.py`:
   - Laufende Vorschauen (alle N Bilder ein schnelles Ergebnis vom Rechner neben dem Live-Stack) – geplant.
 
 ## 18. Änderungen
+
+**28.12.2026**
+- **Gemeinsame Bibliothek:** Master-Bias und -Darks liegen auf dem Rechner, jeder Computer mit dem Studio kann sie nutzen. Neue
+  legt das Studio dort ab; passen sie zu den Lights besser als die eigenen, fragt der Live-Stack, ob er sie holen soll
+  ([Gemeinsame Bibliothek](#gemeinsame-bibliothek-auf-dem-rechner)). Der Dienst auf dem Rechner braucht dafür die neue Fassung
+  ([Rechner aktualisieren](#rechner-aktualisieren)).
+- **Behoben:** Brach das Herunterladen vom Rechner ab, blieb die halbe Datei unter dem richtigen Namen liegen und galt als
+  Ergebnis. Riss die Verbindung mitten in einer Antwort ab, galt ein Auftrag als gescheitert, obwohl er auf dem Rechner
+  weiterlief, und das Vorab-Hochladen blieb bis zum nächsten Start des Studios stehen.
 
 **27.12.2026**
 - **Linux:** Studio, Simulator, `6d-fernsteuerung` und `install.sh` laufen jetzt auch dort ([Linux](#linux)). Die beiden Skripte

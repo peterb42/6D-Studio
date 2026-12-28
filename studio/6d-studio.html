@@ -145,10 +145,18 @@ table.mini td.why{color:var(--muted)}
 .fask.offer .row{margin-top:0}
 .fres{display:flex;flex-direction:column;gap:6px}
 #oldApi{margin:14px 14px 0;font-size:13px}
-#libTable table.mini tr.kind th{padding-top:9px}
-#libTable table.mini tr.kind th:first-child{color:var(--text)}
+:is(#libTable,#libShared) table.mini tr.kind th{padding-top:9px}
+:is(#libTable,#libShared) table.mini tr.kind th:first-child{color:var(--text)}
 #libTable table.mini :is(td,th){white-space:nowrap}
 #lCalib div{margin-top:3px}
+#libShared{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;font-size:13px}
+#libShared table.mini :is(td,th){white-space:nowrap}
+#libShared table.mini td{vertical-align:middle}
+#libShared td:last-child{text-align:right;padding-right:0}
+#libShared td .btn{padding:2px 7px}
+#libShared .row{margin-top:8px}
+#libShared .btn{font-size:12px;padding:3px 8px}
+.sjob .bar>div{background:var(--accent)}
 .dkm{font-size:13px;display:flex;flex-direction:column;gap:10px}
 .dkm h3{margin:6px 0 0;font-size:14px}
 .dkm table.mini{font-size:12.5px;margin-top:0}
@@ -470,6 +478,7 @@ body.night #red{display:block}
       <div class="warnbox" id="lMissing" hidden></div>
       <div class="sline" id="lLine" style="margin-top:0">aus</div>
       <div class="hint" id="lSub"></div>
+      <div class="fask offer" id="lShared" hidden></div>
       <div class="fask offer" id="lOffer" hidden></div>
       <div class="field" title="Gleiche ISO wie die Lights. Ohne Bias dient der Schwarzwert der Kamera als Offset">
         <label for="lBias">Bias</label><select id="lBias"></select></div>
@@ -503,6 +512,7 @@ body.night #red{display:block}
       <h2>Kalibrier-Bibliothek</h2>
       <div class="warnbox" id="libMissing" hidden></div>
       <div id="libTable" class="hint">Lade …</div>
+      <div id="libShared" hidden></div>
       <div class="row">
         <button class="btn primary" id="wizOpen">Geführt aufnehmen …</button>
         <button class="btn" id="libBuild" hidden title="Nur für den Live-Stack: Fehlt ihm ein Master, baut er ihn sonst selbst, das dauert dann beim ersten Light. PixInsight und Siril nehmen die Rohbilder."></button>
@@ -579,11 +589,12 @@ function fmt(sec) {
   return h ? `${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}` : `${m}:${String(s).padStart(2,'0')}`;
 }
 
-const API = 3;                                           // wie API in 6d-studio.py: Passt beides zusammen?
+const API = 4;                                           // wie API in 6d-studio.py: Passt beides zusammen?
 let S = null, seq = 0, lvUrl = null, target = null, clockOffset = 0, lastBulb = null;
 // Anzeige: beim Start immer das Kamerabild (zum Einrichten) – den Live-Stack nur auf Klick bzw. Taste V
 let view = 'lv', stackSeq = -1, stackUrl = null, stackBusy = false;
 let LIB = null, libSeq = -1;                                                           // Bibliothek
+let SHARED = null, sharedSeq = -1;                       // gemeinsame Masters auf dem Rechner
 
 // ---------------------------------------------------------------- Server
 function toast(msg, kind) {
@@ -705,11 +716,14 @@ function render() {
   $('#shootBtn').disabled = !S.connected || S.bulb_mode || b.active || seriesOn;
   renderSeries();
   renderLive();
-  if (S.library_seq !== libSeq) {
+  const libNew = S.library_seq !== libSeq;
+  if (libNew) {
     if (libSeq >= 0 && view === 'gallery') loadGallery(true);      // neue Kalibrierbilder: Auswahl neu
     libSeq = S.library_seq; loadLibrary();
   }
+  if (libNew || S.shared_seq !== sharedSeq) { sharedSeq = S.shared_seq; loadShared(); }
   renderLibrary();
+  renderShared();
   if (view === 'gallery') renderGalJob();
   const building = !!(S.master_job && S.master_job.active);
   if (building !== GAL.building) { GAL.building = building; if (GAL.source === 'calib') renderCalib(); }   // Knöpfe sperren
@@ -868,8 +882,9 @@ function setView(v) {
   $('#lvUnder').hidden = v !== 'lv'; $('#lvNote').hidden = v !== 'lv'; $('#stackUnder').hidden = !st;
   $$('.lvonly').forEach(el => el.hidden = gal);
   $('#starbox').style.display = 'none';
-  if (gal) loadGallery(true);
+  const loaded = gal ? loadGallery(true) : null;
   if (S) render();
+  return loaded;
 }
 async function loadStack() {
   if (stackBusy) return;
@@ -936,7 +951,8 @@ const liveAgain = L => {                                 // was ein Wechsel der 
   return `${L.total === 1 ? 'Das bisherige Light wird' : `Alle ${L.total} Lights werden`} damit neu gestapelt${t > 20 ? ` (etwa ${t > 90 ? Math.round(t / 60) + ' min' : Math.round(t / 10) * 10 + ' s'})` : ''}.`;
 };
 function renderOffers(L) {                               // passende Flats (oder erst später entstandene Darks) anbieten
-  const box = $('#lOffer'), list = ((L && L.offers) || []).slice(0, 3);
+  renderSharedOffer(L);
+  const box = $('#lOffer'), list = ((L && L.offers) || []).filter(o => !o.remote).slice(0, 3);
   box.hidden = !list.length;
   if (!list.length) { box.dataset.key = ''; return; }
   const flats = list.some(o => o.kind === 'flat');
@@ -949,6 +965,41 @@ function renderOffers(L) {                               // passende Flats (oder
 $('#lOffer').addEventListener('click', e => {
   const b = e.target.closest('button[data-id]');
   if (b) api('/api/live/use', {kind: b.dataset.k, choice: b.dataset.id});
+});
+// Bias und Darks, die nur auf dem Rechner liegen und besser passen: erst fragen, dann holen und neu stapeln
+const sharedName = () => SHARED && SHARED.name ? esc(SHARED.name) : 'dem Rechner';
+const fmtMB = n => `${Math.round(n / 1e6)} MB`;
+const sharedSkip = new Set();                            // „Nicht holen“ gilt für diesen Stapel
+const sharedOffers = L => ((L && L.offers) || []).filter(o => o.remote && !sharedSkip.has(`${L.out}|${o.id}`));
+function sharedJob(j) {                                  // „Holt MASTER-DARK… · 1/2 · 45 %“ mit Balken
+  const pct = j.total ? Math.min(100, Math.round(j.done / j.total * 100)) : 0;
+  return `<div class="sjob">${j.verb === 'holen' ? 'Holt' : 'Legt ab:'} ${esc(j.name || '…')}${j.count > 1 ? ` · ${j.index}/${j.count}` : ''} · ${pct} %<div class="bar"><div style="width:${pct}%"></div></div></div>`;
+}
+function renderSharedOffer(L) {
+  const box = $('#lShared'), list = sharedOffers(L), j = S.shared_job, busy = !!(j && j.active);
+  box.hidden = !list.length;
+  const better = list.some(o => o.instead), title = list.length > 1
+    ? (better ? 'liegen Masters, die besser passen als die hier' : 'liegen passende Masters, die hier fehlen')
+    : (better ? 'liegt ein Master, der besser passt als die hier' : 'liegt ein passender Master, der hier fehlt');
+  const h = !list.length ? '' : `<div><b>Auf ${sharedName()} ${title}.</b></div>`
+    + list.map(o => `<div><span class="ok">✓</span> ${esc(o.text)}${o.instead ? `<br><span class="hint">Hier gibt es: ${esc(o.instead)}.</span>` : ''}</div>`).join('')
+    + (busy ? sharedJob(j)
+      : (j && j.use && j.error ? `<div class="bad">Nicht geholt: ${esc(j.error)}</div>` : '')
+        + `<div class="row"><button class="btn primary" data-k="">Holen und verwenden</button>`
+        + (list.length > 1 ? list.map(o => `<button class="btn" data-k="${o.kind}">Nur ${KIND_NAME[o.kind]}</button>`).join('') : '')
+        + '<button class="btn" data-k="no">Nicht holen</button></div>')
+    + `<div class="hint">${fmtMB(list.reduce((n, o) => n + (o.size || 0), 0))}, bleibt danach in der Bibliothek hier. ${liveAgain(L)}</div>`;
+  if (box.dataset.key !== h) { box.dataset.key = h; box.innerHTML = h; }
+}
+$('#lShared').addEventListener('click', e => {
+  const b = e.target.closest('button[data-k]'), L = S && S.live;
+  if (!b || !L) return;
+  const k = b.dataset.k, list = sharedOffers(L);
+  if (k === 'no') { list.forEach(o => sharedSkip.add(`${L.out}|${o.id}`)); renderLive(); return; }
+  $$('#lShared button').forEach(x => x.disabled = true);
+  api('/api/shared/fetch', {ids: list.filter(o => !k || o.kind === k).map(o => o.id), use: true}).then(() => {
+    $('#lShared').dataset.key = ''; if (S) renderLive();
+  });
 });
 function renderLive() {
   const L = S.live, miss = S.imaging, running = !!(L && L.active);
@@ -1162,6 +1213,62 @@ function renderJob() {
   $('#jobLine').className = 'sline ' + (j.error ? 'bad' : j.active ? '' : 'ok');
   $('#jobSub').textContent = j.results.map(r => r && r.name).filter(Boolean).join(' · ') || (j.group || j.source || '');
 }
+// Gemeinsame Bibliothek: Master-Bias und -Darks auf dem Rechner, die sich jedes Studio holen kann
+async function loadShared() {
+  try {
+    const r = await fetch('/api/shared', {cache: 'no-store'});
+    SHARED = r.ok ? await r.json() : null;
+  } catch (e) { return; }
+  if (S) render();
+}
+setInterval(loadShared, 60000);
+function sharedRow(s, busy) {
+  const on = SHARED.match.includes(s.id);
+  return `<tr class="${on ? 'match' : ''}" title="${esc(`${s.n}× ${s.label}, aus ${s.session || 'unbekannter Sitzung'}`)}">`
+    + `<td>${on ? '<span class="ok">✓</span> ' : ''}ISO ${s.iso || '?'}</td><td>${s.kind === 'bias' ? '' : fmtExp(s.exposure)}</td>`
+    + `<td>${s.kind === 'dark' ? fmtTemp(s.temp) : ''}</td><td>${s.n}</td><td>${setDay(s)}</td>`
+    + `<td><button class="btn" data-a="get" data-id="${esc(s.id)}"${busy ? ' disabled' : ''} title="In die Bibliothek hier kopieren (${fmtMB(s.size || 0)})">Holen</button> `
+    + `<button class="x" data-a="del" data-id="${esc(s.id)}"${busy ? ' disabled' : ''} title="Auf ${sharedName()} löschen">✕</button></td></tr>`;
+}
+function renderShared() {
+  const box = $('#libShared'), d = SHARED, j = S.shared_job, busy = !!(j && j.active);
+  box.hidden = !d;
+  if (!d) return;
+  const at = sharedName(), size = d.sets.reduce((n, s) => n + (s.size || 0), 0), mine = d.only_here.length;
+  const h = !d.configured
+    ? '<span class="hint">Bias und Darks mit anderen Computern teilen: </span><button class="btn" data-a="cfg">Rechner einrichten …</button>'
+    : `<b>Auf ${at}</b> <span class="hint">· Masters für alle Studios</span>`
+      + (d.error ? `<div class="warn">${esc(d.error)} <button class="btn" data-a="check">Nochmal</button></div>`
+        : (d.sets.length ? '<table class="mini">' + ['dark', 'bias'].map(k => {
+              const rows = d.sets.filter(s => s.kind === k);
+              return rows.length ? `<tr class="kind"><th>${KIND_NAME[k]}</th><th>${LIB_HEAD[k][0]}</th><th>${LIB_HEAD[k][1]}</th><th>Bilder</th><th>vom</th><th></th></tr>` + rows.map(s => sharedRow(s, busy)).join('') : '';
+            }).join('') + '</table>'
+            : `<div class="hint">${d.total > 1 ? `Alle ${d.total} Masters von dort sind schon hier.` : d.total ? 'Der Master von dort ist schon hier.' : 'Dort liegen noch keine Masters.'}</div>`)
+          + (d.sets.length > 1 || mine ? '<div class="row">'
+            + (d.sets.length > 1 ? `<button class="btn" data-a="all"${busy ? ' disabled' : ''}>Alle ${d.sets.length} holen (${fmtMB(size)})</button>` : '')
+            + (mine ? `<button class="btn" data-a="push"${busy ? ' disabled' : ''}>${mine} Master${mine > 1 ? 's' : ''} von hier ablegen …</button>` : '') + '</div>' : ''))
+      + (busy ? sharedJob(j) : j && j.error && !d.error ? `<div class="bad">${j.verb === 'holen' ? 'Nicht geholt' : 'Nicht abgelegt'}: ${esc(j.error)}</div>` : '');
+  if (box.dataset.key !== h) { box.dataset.key = h; box.innerHTML = h; }
+}
+$('#libShared').addEventListener('click', async e => {
+  const b = e.target.closest('button[data-a]'), a = b && b.dataset.a, d = SHARED;
+  if (!b || b.disabled || !d) return;
+  if (a === 'cfg') {
+    GAL.root = 'studio'; GAL.source = 'calib'; GAL.group = 'sets'; GAL.rcfg = true;
+    await setView('gallery'); renderGalRcfg();
+    $('#galRcfg').scrollIntoView({block: 'center'});
+  }
+  else if (a === 'check') await api('/api/rechner/check');
+  else if (a === 'get') await api('/api/shared/fetch', {ids: [b.dataset.id]});
+  else if (a === 'all') await api('/api/shared/fetch', {ids: d.sets.map(s => s.id)});
+  else if (a === 'push') {
+    if (confirm(`Auf ${d.name || 'dem Rechner'} ablegen (${fmtMB(d.size)})? Jedes Studio kann sie sich dann holen.\n\n${d.only_here.join('\n')}`)) await api('/api/shared/push');
+  }
+  else if (a === 'del') {
+    const s = d.sets.find(x => x.id === b.dataset.id);
+    if (s && confirm(`Master-${s.kind === 'dark' ? 'Dark' : 'Bias'} ${s.label} auf ${d.name || 'dem Rechner'} löschen?\nKopien, die sich andere Studios schon geholt haben, bleiben.`)) await api('/api/shared/remove', {id: s.id});
+  }
+});
 $('#libBuild').onclick = () => api('/api/calib/build');
 $('#libManage').onclick = () => {
   GAL.root = 'studio'; GAL.source = 'calib'; GAL.group = 'sets';
@@ -1589,8 +1696,8 @@ function renderGalRcfg() {                              // eigener Kasten: die F
   const box = $('#galRcfg'), r = galRechner();
   box.hidden = !GAL.rcfg;
   if (!GAL.rcfg) return;
-  box.innerHTML = '<b>Rechner – PixInsight auf einem zweiten Rechner</b>'
-    + '<div class="hint">Auf dem Rechner läuft <code>rechner/6d-rechner.py</code> (Anleitung: <code>docs/handbuch.md</code>, Kapitel 10). Adresse und Schlüssel zeigt er beim Start; über Tailscale ist er auch unterwegs erreichbar.</div>'
+  box.innerHTML = '<b>Rechner – PixInsight und gemeinsame Masters auf einem zweiten Rechner</b>'
+    + '<div class="hint">Er bewahrt Master-Bias und -Darks für alle Studios auf: Neue legt das Studio dort ab, passende bietet der Live-Stack an. Auf dem Rechner läuft <code>rechner/6d-rechner.py</code> (Anleitung: <code>docs/handbuch.md</code>, Kapitel 10). Adresse und Schlüssel zeigt er beim Start; über Tailscale ist er auch unterwegs erreichbar.</div>'
     + `<div class="row"><span class="lbl">Adresse</span><input type="text" id="rcUrl" placeholder="http://100.101.102.103:8090" value="${esc(r.url || '')}">`
     + `<span class="lbl">Schlüssel</span><input type="password" id="rcToken" autocomplete="off" placeholder="${r.token_set ? 'gespeichert – leer lassen' : 'aus <daten>/token'}"></div>`
     + `<label class="row"><input type="checkbox" id="rcLive"${r.live ? ' checked' : ''}> Neue Rohbilder schon während der Serie hochladen (alle 20 s) – beim Stapeln fehlen dann nur noch die letzten</label>`

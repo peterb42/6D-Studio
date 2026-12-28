@@ -20,6 +20,8 @@ Rechner damit fertig – auf der Grafikkarte (CUDA) etwa 19 s für ein 20-Megapi
 
 Ablage: <daten>/sitzungen/<Sitzung>/ wie pixinsight/ einer Sitzung im Studio – Rohbilder/{Light,Dark,Flat,Bias}/,
 wbpp/ (Arbeitsordner von WBPP), Ergebnisse wbpp_*.xisf und *_fertig-pi.* sowie hochgeladene Stapel.
+Gemeinsame Bibliothek: <daten>/bibliothek/{bias,darks}/ – Master-Bias und -Darks (FITS), die jedes Studio hier ablegt
+und für seinen Live-Stack holt. Sie bleiben, bis man sie löscht. Alle Angaben stehen im FITS-Kopf (studio/calib.py).
 
 Schnittstelle (JSON, außer Dateien):
     GET    /api/status                                  Rechner, PixInsight, Grafikkarte, Platz, laufender Auftrag
@@ -28,6 +30,10 @@ Schnittstelle (JSON, außer Dateien):
     GET    /api/sessions/<Sitzung>/files/<Pfad>         Datei herunterladen
     DELETE /api/sessions/<Sitzung>/files/<Pfad>         Datei löschen
     DELETE /api/sessions/<Sitzung>                      ganze Sitzung löschen
+    GET    /api/library                                 gemeinsame Masters {name, masters: [{id, iso, exposure, …}]}
+    PUT    /api/library/<bias|darks>/<Name>.fits        Master ablegen (nur vollständige FITS-Bilder)
+    GET    /api/library/<bias|darks>/<Name>.fits        Master holen
+    DELETE /api/library/<bias|darks>/<Name>.fits        Master löschen
     POST   /api/jobs   {"kind": "wbpp", "session": …}   WBPP über Rohbilder/
                        {"kind": "finish", "session": …, "rel": …}   Stapel fertig entwickeln
     GET    /api/jobs/<id>                               Fortschritt wie im Studio (steps, index, step, …)
@@ -51,9 +57,10 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "studio"))
+import calib  # noqa: E402
 import gallery  # noqa: E402
 
-VERSION = 1
+VERSION = 2                                          # 2: gemeinsame Bibliothek
 SESSION_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
 CHUNK = 1 << 20
 LINUX_PIXINSIGHT = "/opt/PixInsight/bin/PixInsight.sh"
@@ -138,6 +145,7 @@ class Worker:
         self.jobs, self.order, self.lock = {}, [], threading.Lock()
         self.gpu, self.ram = gpus(), ram_gb()
         self.models = os.path.join(self.data, "modelle")          # MLDenoise-Modelle (.xmlm)
+        self.library = calib.Library(os.path.join(self.data, "bibliothek"))
 
     # ---------- Pfade
     def session_dir(self, session, create=False):
@@ -326,6 +334,22 @@ class Handler(BaseHTTPRequestHandler):
                     if method == "DELETE":
                         os.remove(path)
                         return self._json(200, {"ok": True})
+            if parts == ["library"] and method == "GET":
+                return self._json(200, {"ok": True, "name": w.name, "masters": w.library.shared()})
+            if parts[0] == "library" and len(parts) == 3:
+                path = w.library.shared_path("/".join(parts[1:]))
+                if method == "PUT":
+                    if self._put(path, calib.check_master):
+                        log("Master abgelegt: %s" % parts[2])
+                    return None
+                if method == "GET":
+                    return self._send_file(path)
+                if method == "DELETE":
+                    if not os.path.isfile(path):
+                        raise FileNotFoundError("Nicht vorhanden: %s" % parts[2])
+                    os.remove(path)
+                    log("Master gelöscht: %s" % parts[2])
+                    return self._json(200, {"ok": True})
             self._drain()
             self._fail(404, "Unbekannt: %s %s" % (method, self.path))
         except Busy as e:
@@ -337,29 +361,40 @@ class Handler(BaseHTTPRequestHandler):
         except OSError as e:
             self._fail(500, str(e))
 
-    def _put(self, path):
+    def _put(self, path, check=None):
+        """Datei annehmen → True, wenn sie jetzt da ist. check(Pfad) prüft sie vorher (ValueError = ablehnen)."""
         n = self.headers.get("Content-Length")
         if n is None:
-            return self._fail(411, "Content-Length fehlt")
+            self._fail(411, "Content-Length fehlt")
+            return False
         n = int(n)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".part"
+        if check:                                    # Bibliothek: Zwei Studios können denselben Master zugleich ablegen
+            tmp = "%s.%s.part" % (path, uuid.uuid4().hex[:8])
         got = 0
-        with open(tmp, "wb") as f:
-            while got < n:
-                chunk = self.rfile.read(min(CHUNK, n - got))
-                if not chunk:
-                    break
-                f.write(chunk)
-                got += len(chunk)
-        if got != n:
-            os.remove(tmp)
-            return self._fail(400, "Unvollständig: %d von %d Bytes" % (got, n))
-        os.replace(tmp, path)
-        mtime = self.headers.get("X-Mtime")
-        if mtime:
-            os.utime(path, (float(mtime), float(mtime)))
+        try:
+            with open(tmp, "wb") as f:
+                while got < n:
+                    chunk = self.rfile.read(min(CHUNK, n - got))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    got += len(chunk)
+            if got != n:
+                self._fail(400, "Unvollständig: %d von %d Bytes" % (got, n))
+                return False
+            if check:
+                check(tmp)
+            mtime = self.headers.get("X-Mtime")
+            if mtime:                                # vor dem Umbenennen: Die Liste merkt sich Dateien nach ihrer Zeit
+                os.utime(tmp, (float(mtime), float(mtime)))
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
         self._json(200, {"ok": True, "size": got})
+        return True
 
     def _send_file(self, path):
         if not os.path.isfile(path):

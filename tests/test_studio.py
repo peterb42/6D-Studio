@@ -2,23 +2,34 @@
 
 Ausführen:  python3 -m unittest discover -s tests -v
 """
+import datetime
 import importlib.util
 import inspect
 import os
 import re
+import shutil
 import struct
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.environ["OUT"] = tempfile.mkdtemp(prefix="6d-studio-test-")   # keine Testdateien in ~/Pictures
+os.environ["RECHNER_CONFIG"] = os.path.join(tempfile.mkdtemp(), "rechner.json")   # keine Test-Masters auf dem echten
 _spec = importlib.util.spec_from_file_location("studio", os.path.join(ROOT, "studio", "6d-studio.py"))
 studio = importlib.util.module_from_spec(_spec)
 _argv, sys.argv = sys.argv, ["6d-studio", "192.0.2.1"]
 _spec.loader.exec_module(studio)
 sys.argv = _argv
+
+
+def load(name, *path):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, *path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def record(typ, payload=b""):
@@ -218,6 +229,173 @@ class TestNachstacken(unittest.TestCase):
             st.act_live_folder({"session": "2026-12-01_B", "fresh": True})
             self.assertEqual((first.active, len(first.items)), (False, 3))     # der alte wird fertig und gespeichert
             self.assertEqual((len(st.live.items), st.live.out_dir.split(os.sep)[-2]), (1, "2026-12-01_B"))
+
+
+@unittest.skipIf(studio.imaging.missing(), "numpy/rawpy fehlen")
+class TestGemeinsameMasters(unittest.TestCase):
+    """Bias und Darks auf dem Rechner: Der Live-Stack bietet sie an, neue legt das Studio dort ab. Der Dienst läuft im
+    selben Prozess, die RAWs kommen vom Sensor-Simulator."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sim, cls.dienst = load("sim6d_st", "sim", "sim6d.py"), load("dienst_st", "rechner", "6d-rechner.py")
+        cls.dienst.log = lambda text: None
+        cls.sensor, cls.sterne = cls.sim.Sensor(), cls.sim.make_stars()
+
+    def setUp(self):
+        shutil.rmtree(studio.ASTRO_DIR, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, studio.ASTRO_DIR, True)
+        daten = tempfile.mkdtemp(prefix="6d-gemeinsam-")
+        self.addCleanup(shutil.rmtree, daten, True)
+        self.worker = self.dienst.Worker(daten, None, name="pc-test", prefix=[])
+        self.httpd = self.dienst.serve(self.worker, "geheim", "127.0.0.1", 0)
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+        self.st = make_studio(self)
+        self.addCleanup(self.st.act_rechner_config, {"url": ""})
+        self.logs = []
+        self.st.log = lambda *a: self.logs.append(" ".join(map(str, a)))
+        info = self.st.act_rechner_config({"url": "127.0.0.1:%d" % self.httpd.server_address[1], "token": "geheim"})
+        self.assertTrue(info["rechner"]["ok"])
+
+    def raws(self, session, kind, n, seconds, temp):
+        folder, sky = os.path.join(studio.ASTRO_DIR, session, kind), kind == "lights"
+        os.makedirs(folder, exist_ok=True)
+        out, panel = [], tuple(5000 * c for c in self.sim.PANEL_COLOR) if kind == "flats" else None
+        for i in range(n):
+            stars = self.sim.sky_stars(self.sterne, i * 120) if sky else []
+            px = self.sensor.frame(seconds, 1600, temp, sky=(4, 9, 6.3) if sky else None, stars=stars, sigma=1.2,
+                                   panel=panel)
+            t = datetime.datetime(2026, 12, 20, 22, 0) + datetime.timedelta(seconds=i * 120)
+            out.append(os.path.join(folder, "%s_%04d.CR2" % (kind[0].upper(), i)))
+            with open(out[-1], "wb") as f:
+                f.write(self.sim.dng_bytes(px, {"exposure": seconds, "iso": 1600, "temp": temp,
+                                                "time": t.strftime("%Y:%m:%d %H:%M:%S")}))
+        return out
+
+    def there(self, kind, seconds, temp, n=3):
+        """Master, den ein anderes Studio auf dem Rechner abgelegt hat."""
+        frames = [(p, studio.imaging.read_meta(p)) for p in self.raws("weg", kind + "s", n, seconds, temp)]
+        e = studio.calib.build_master(self.worker.library, kind, frames, log=lambda *a: None, source="2026-12-20_Mac")
+        shutil.rmtree(os.path.join(studio.ASTRO_DIR, "weg"))
+        return e
+
+    def wait(self, ready, timeout=60):
+        end = time.time() + timeout
+        while not ready() and time.time() < end:
+            time.sleep(0.05)
+        self.assertTrue(ready(), (self.st.shared_job, self.st.live and self.st.live.status(), self.logs[-8:]))
+
+    def fetched(self):
+        self.wait(lambda: self.st.shared_job and not self.st.shared_job["active"])
+        self.assertIsNone(self.st.shared_job["error"])
+
+    def test_live_stack_bietet_an_und_holt(self):
+        dark, bias = self.there("dark", 30, 12.0), self.there("bias", 1 / 4000, 12.0)
+        self.raws("2026-12-20_M31", "lights", 3, 30, 12.0)
+        st = self.st
+        st.act_live_folder({"session": "2026-12-20_M31", "flat": "none"})
+        self.wait(lambda: len(st.live.status()["offers"]) == 2)
+        L = st.live.status()
+        self.assertEqual((L["calib"]["dark"], L["calib"]["bias"]), (None, None))
+        self.assertEqual([(o["kind"], o["remote"], o["instead"]) for o in L["offers"]],
+                         [("bias", True, None), ("dark", True, None)])
+        self.assertIn("Darks passen: 3 × ISO 1600 · 30 s · 12 °C vom 20.12.2026", L["offers"][1]["text"])
+        self.assertEqual(st.library.list(), [])                          # ohne Zustimmung wird nichts kopiert
+        info = st.shared_info()
+        self.assertEqual((info["ok"], info["name"], info["total"], info["only_here"]), (True, "pc-test", 2, []))
+        self.assertEqual([s["id"] for s in info["sets"]], ["rechner:" + bias["id"], "rechner:" + dark["id"]])
+        st.act_shared_fetch({"ids": [o["id"] for o in L["offers"]], "use": True})
+        self.fetched()
+        st.act_live_stop({})
+        self.wait(lambda: st.live.status()["done"])
+        L = st.live.status()
+        self.assertEqual((L["calib"]["dark"], L["calib"]["bias"], L["frames"]), (dark["name"], bias["name"], 3))
+        self.assertTrue(all("k" in h for h in L["history"]), L["history"])
+        self.assertEqual(L["offers"], [])
+        for e in (dark, bias):
+            with open(st.library.path(e["id"]), "rb") as a, open(self.worker.library.path(e["id"]), "rb") as b:
+                self.assertEqual(a.read(), b.read())
+        info = st.shared_info()
+        self.assertEqual((info["sets"], info["total"], info["only_here"]), ([], 2, []))
+        self.assertNotIn("geheim", str(info) + str(st.snapshot()))
+
+    def test_wackelige_verbindung(self):
+        """Bricht die Antwort des Rechners mittendrin ab (WLAN, Mobilfunk), bietet der Live-Stack trotzdem an, was hier
+        liegt, und die Karte nennt den Grund."""
+        def torn(handler, method):
+            handler.send_response(200)
+            handler.send_header("Content-Length", "5000")
+            handler.end_headers()
+            handler.wfile.write(b'{"masters": [')
+            handler.close_connection = True
+        self.there("dark", 30, 12.0)
+        self.raws("2026-12-20_M31", "lights", 3, 30, 12.0)
+        self.raws("2026-12-20_M31", "flats", 3, 0.05, 12.0)
+        st = self.st
+        st._shared_changed()
+        with mock.patch.object(self.dienst.Handler, "_handle", torn):
+            st.act_live_folder({"session": "2026-12-20_M31"})
+            self.wait(lambda: st.live.frames == 3 and not st.live.looking)
+            L = st.live.status()
+            offers = [(o["kind"], bool(o.get("remote"))) for o in L["offers"]]
+            self.assertEqual(offers, [("flat", False)], L["offer_text"])
+            self.assertIn("abgebrochen", st.shared_info()["error"])
+
+    def test_neue_masters_ablegen_und_ersetzen(self):
+        st, there = self.st, self.worker.library
+        paths = self.raws("2026-12-20_Darks", "darks", 4, 30, 12.0)
+        self.raws("2026-12-20_Darks", "flats", 3, 0.05, 12.0)
+        self.assertEqual(st.build_masters(), 2)
+        self.wait(lambda: len(there.list()) == 1 and not st.shared_job["active"])     # das Flat bleibt hier
+        self.assertEqual(len(st.library.list()), 2)
+        first, = there.list()
+        self.assertEqual((first["kind"], first["n"]), ("dark", 4))
+        self.assertEqual(st.shared_info()["only_here"], [])
+        fremd = os.path.join(there.folder("dark"), "von-siril.fits")                  # ohne unsere Angaben im Kopf
+        studio.imaging.write_fits(fremd, studio.imaging.np.zeros((4, 6), "f4"), [("ISOSPEED", 1600, "")])
+        os.remove(paths[-1])                                                           # aussortiert: Master neu
+        time.sleep(1.1)                                                                # DATE im Kopf hat ganze Sekunden
+        st.build_masters()
+        self.wait(lambda: [e["n"] for e in there.list() if e["first"]] == [3] and not st.shared_job["active"])
+        self.assertTrue(os.path.exists(fremd))
+        # Rechner aus: Der Master bleibt hier und lässt sich später ablegen
+        with mock.patch.object(st, "rechner_cfg", dict(st.rechner_cfg, url="http://127.0.0.1:9")):
+            self.raws("2026-12-21_Bias", "biases", 3, 1 / 4000, 12.0)           # entsteht nebenbei: für das Flat
+            st.build_masters()
+            self.wait(lambda: st.shared_job["error"] and not st.shared_job["active"])
+            self.assertIn("nicht erreichbar", st.shared_info()["error"])
+            with self.assertRaisesRegex(studio.CameraError, "nicht erreichbar"):
+                st.act_shared_push({})
+        self.assertEqual(len(st.shared_info()["only_here"]), 1)
+        self.assertTrue(st.shared_info()["only_here"][0].startswith("Bias: 3 × ISO 1600"))
+        with mock.patch.object(st, "_simulated", lambda: True):                        # erfundene Masters nie
+            self.assertEqual(st.shared_info()["only_here"], [])
+            with self.assertRaisesRegex(studio.CameraError, "Simulator"):
+                st.act_shared_push({})
+        self.assertEqual(st.act_shared_push({}), {"count": 1})
+        self.wait(lambda: len(there.list()) == 3 and not st.shared_job["active"])
+        with self.assertRaisesRegex(studio.CameraError, "schon auf dem Rechner"):
+            st.act_shared_push({})
+        # hier gelöscht, dort noch da: wieder zu holen; dort gelöscht: weg
+        bias = next(e for e in there.list() if e["kind"] == "bias")
+        st.library.delete(bias["id"])
+        shutil.rmtree(os.path.join(studio.ASTRO_DIR, "2026-12-21_Bias"))
+        self.assertIn("rechner:" + bias["id"], [s["id"] for s in st.shared_info()["sets"]])
+        st.act_shared_fetch({"ids": ["rechner:" + bias["id"]]})
+        self.fetched()
+        self.assertIsNotNone(st.library.get(bias["id"]))
+        st.act_shared_remove({"id": "rechner:" + bias["id"]})
+        self.assertIsNone(there.get(bias["id"]))
+        for bad in ("rechner:" + bias["id"], "darks/../../x.fits"):
+            with self.assertRaisesRegex(studio.CameraError, "nicht mehr"):
+                st.act_shared_fetch({"ids": [bad]})
+
+    def test_simulator_ablage(self):
+        with mock.patch.object(self.st, "gallery_roots", lambda: [{"key": "studio", "label": "Simulator",
+                                                                   "path": studio.OUT}]):
+            self.assertTrue(self.st._simulated())
+        self.assertFalse(self.st._simulated())
 
 
 class TestLupe(unittest.TestCase):
